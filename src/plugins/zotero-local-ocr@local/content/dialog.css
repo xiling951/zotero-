@@ -1,0 +1,17 @@
+:root { color-scheme: light dark; font: 14px/1.6 system-ui, "Microsoft YaHei", sans-serif; }
+* { box-sizing: border-box; }
+body { margin: 24px; background: light-dark(#fafafa, #202630); color: light-dark(#20252b, #e5eaf2); }
+h1 { font-size: 21px; margin: 0 0 8px; } h2 { font-size: 16px; }
+.muted { color: light-dark(#59636e, #b5bfcd); margin: 8px 0 16px; }
+select, input[type=text], button { font: inherit; padding: 7px 10px; border: 1px solid light-dark(#bec6ce, #596676); border-radius: 6px; background: light-dark(white, #2b3441); color: inherit; }
+select { display: block; width: 100%; margin: 5px 0 16px; }
+fieldset { border: 1px solid light-dark(#c9cfd7, #515d6d); border-radius: 8px; padding: 10px 14px; }
+fieldset label { display: flex; gap: 8px; align-items: center; margin: 8px 0; flex-wrap: wrap; }
+#pages { min-width: 170px; flex: 1; }
+button { cursor: pointer; } button:disabled { opacity: .55; cursor: default; }
+#start { background: #366ab3; color: white; border-color: #366ab3; }
+.actions { display: flex; gap: 10px; }
+#error { color: light-dark(#b32222, #ffaaa0); white-space: pre-wrap; }
+.job { margin: 10px 0; padding: 12px; border: 1px solid light-dark(#c9cfd7, #515d6d); border-radius: 8px; overflow-wrap: anywhere; }
+.job p { margin: 5px 0; } progress { width: 100%; height: 12px; }
+.job button { margin: 6px 8px 0 0; }

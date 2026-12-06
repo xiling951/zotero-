@@ -2,7 +2,7 @@
 
 This repository is an integration snapshot, not an official Zotero distribution. Each component retains its own copyright, license, author attribution and trademark notices. Upstream license texts are provided in `licenses/`; the Zotero application also includes the Mozilla platform notices in its original resources.
 
-- Zotero 10.0.6: https://github.com/zotero/zotero/tree/10.0.6 — upstream source archive is included in the Release. See `licenses/zotero-LICENSE.txt` and the application's built-in licensing page.
+- Zotero 10.0.10: https://github.com/zotero/zotero/tree/10.0.10 — upstream source archive is available from the upstream repository tag. See `licenses/zotero-LICENSE.txt` and the application's built-in licensing page.
 - Zotero AI Sidebar 0.8.18: https://github.com/xuhan-rgb/zotero-ai-sidebar/tree/v0.8.18 — AGPL-3.0; see `licenses/ai-sidebar-LICENSE.txt`.
 - Zotero PDF2zh 4.1.7: https://github.com/guaguastandup/zotero-pdf2zh/tree/v4.1.7 — AGPL-3.0; see `licenses/pdf2zh-LICENSE.txt`.
 - Translate for Zotero 2.4.8: https://github.com/windingwind/zotero-pdf-translate/tree/v2.4.8 — AGPL-3.0; see `licenses/pdf-translate-LICENSE.txt`.

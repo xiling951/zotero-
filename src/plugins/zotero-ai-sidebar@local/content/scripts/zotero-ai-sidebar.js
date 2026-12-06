@@ -8402,11 +8402,6 @@ html {
   async function readPdfBytes(path4) {
     return io3().read(path4);
   }
-  async function readPdfFingerprint(path4) {
-    const bytes = await readPdfBytes(path4);
-    const stat = await readPdfStat(path4);
-    return { bytes, size: stat.size, mtime: stat.mtime };
-  }
   async function loadMineruCache(itemKey, pdfSize, pdfMtime) {
     try {
       const folder = mineruCacheFolder(itemKey);
@@ -8512,20 +8507,43 @@ html {
     const selected = getItem(itemID);
     if (!selected) return null;
     const root = typeof selected.parentID === "number" ? getItem(selected.parentID) || selected : selected;
-    const itemKey = typeof root.key === "string" && root.key || typeof selected.key === "string" && selected.key || "";
-    if (!itemKey) return null;
-    const candidates = isPdf(selected) ? [selected] : (root.getAttachments?.() ?? []).map((id) => getItem(id)).filter((item) => !!item && isPdf(item));
+    const selectedPdf = isPdf(selected);
+    if (!selectedPdf && selected.isAttachment?.()) return null;
+    const candidates = selectedPdf ? [selected] : mineruPdfAttachments(root);
     for (const item of candidates) {
       const path4 = await item.getFilePathAsync?.();
-      if (path4) {
-        return {
-          path: path4,
-          name: path4.split(/[\\/]/).pop() || "paper.pdf",
-          itemKey
-        };
-      }
+      if (path4) return {
+        path: path4,
+        name: path4.split(/[\\/]/).pop() || "paper.pdf",
+        itemKey: mineruAttachmentKey(item),
+        attachmentID: item.id,
+        root
+      };
     }
     return null;
+  }
+  function mineruPdfAttachments(root) {
+    return (root.getAttachments?.() ?? []).map(getItem).filter(isPdf);
+  }
+  function mineruAttachmentKey(item) {
+    return "attachment-" + item.libraryID + "-" + item.key;
+  }
+  async function loadMineruCacheForPdf(pdf, stat) {
+    const cache = await loadMineruCache(pdf.itemKey, stat.size, stat.mtime);
+    if (cache) return { ...cache, cacheKey: pdf.itemKey };
+    const legacyKey = pdf.root.key;
+    if (!legacyKey) return null;
+    const legacy = await loadMineruCache(legacyKey, stat.size, stat.mtime);
+    if (!legacy) return null;
+    // Old caches have no attachment identity. Reuse only an unambiguous match.
+    for (const sibling of mineruPdfAttachments(pdf.root)) {
+      if (sibling.id === pdf.attachmentID) continue;
+      const path4 = await sibling.getFilePathAsync?.();
+      if (!path4) continue;
+      const other = await readPdfStat(path4).catch(() => null);
+      if (other?.size === stat.size && other.mtime === stat.mtime) return null;
+    }
+    return { ...legacy, cacheKey: legacyKey };
   }
   function getItem(id) {
     try {
@@ -8536,26 +8554,27 @@ html {
     }
   }
   function isPdf(item) {
-    return item.isPDFAttachment?.() === true || item.attachmentContentType === "application/pdf";
+    return !!item && !item.deleted && (item.isPDFAttachment?.() === true || item.attachmentContentType === "application/pdf");
   }
-  async function loadMineruFullTranslationSession(options) {
-    const documentId = pdfTranslationDocumentId(options.itemKey);
-    const fingerprint = await readPdfFingerprint(options.pdfPath);
-    const cached2 = await loadMineruCache(
-      options.itemKey,
-      fingerprint.size,
-      fingerprint.mtime
-    );
+  async function loadMineruFullTranslationSession(pdf, previous) {
+    const documentId = pdfTranslationDocumentId(pdf.itemKey);
+    const fingerprint = await readPdfStat(pdf.path);
+    if (previous?.document.arxivId === documentId && previous.pdfPath === pdf.path &&
+        previous.pdfFingerprint.size === fingerprint.size && previous.pdfFingerprint.mtime === fingerprint.mtime) {
+      return previous;
+    }
+    const cached2 = await loadMineruCacheForPdf(pdf, fingerprint);
     if (!cached2) {
-      throw new Error("PDF \u5C1A\u672A\u89E3\u6790\u5B8C\u6210\uFF0C\u8BF7\u7B49\u5F85\u89E3\u6790\u540E\u518D\u6253\u5F00\u5168\u6587\u7FFB\u8BD1\u3002");
+      throw new Error(uiText("\u5F53\u524D PDF \u5C1A\u672A\u89E3\u6790\u3002\u8BF7\u70B9\u51FB\u4FA7\u680F\u7684\u5168\u6587\u7FFB\u8BD1\u5F00\u59CB\u89E3\u6790\u3002", "The current PDF is not parsed yet. Click Translate full text in the sidebar to parse it."));
     }
     const document2 = buildMineruTranslationDocument(
       documentId,
       cached2.markdown,
       cached2.contentList
     );
-    const stored = await loadFullTranslationState(documentId, document2.sourceHash);
-    const state = stored ? reconcileFullTranslationState(stored, document2) : createFullTranslationState(document2, "", "");
+    const stored = await loadFullTranslationState(documentId, document2.sourceHash) ??
+      (cached2.cacheKey !== pdf.itemKey ? await loadFullTranslationState(pdfTranslationDocumentId(cached2.cacheKey), document2.sourceHash) : null);
+    const state = stored ? reconcileFullTranslationState({ ...stored, arxivId: documentId }, document2) : createFullTranslationState(document2, "", "");
     let removedError = false;
     for (const block of document2.blocks) {
       if (!block.translatable && state.blocks[block.id]?.status !== "skipped") {
@@ -8566,7 +8585,7 @@ html {
     if (removedError && !Object.values(state.blocks).some((block) => block.status === "error")) {
       delete state.lastError;
     }
-    return { document: document2, state, assets: {} };
+    return { document: document2, state, assets: {}, pdfPath: pdf.path, pdfFingerprint: fingerprint, mineruCacheKey: cached2.cacheKey };
   }
 
   // src/context/arxiv-id.ts
@@ -9553,18 +9572,36 @@ html {
       return annotations.filter((annotation) => annotation.text || annotation.comment).sort((a, b3) => (a.sortIndex ?? 0) - (b3.sortIndex ?? 0));
     }
   };
-  async function readParsedPdfText(itemID) {
+  async function readParsedPdfText(itemID, { attachmentOnly = false } = {}) {
     try {
-      const arxivId = resolveArxivIdForItemID(itemID);
+      const arxivId = attachmentOnly ? null : resolveArxivIdForItemID(itemID);
       if (arxivId && await readArxivMainText(arxivId)) return null;
       const pdf = await resolveItemPdfForMineru(itemID);
       if (!pdf) return null;
       const stat = await readPdfStat(pdf.path);
-      const cached2 = await loadMineruCache(pdf.itemKey, stat.size, stat.mtime);
+      const cached2 = await loadMineruCacheForPdf(pdf, stat);
       const text2 = cached2?.markdown;
       return text2?.trim() ? text2.slice(0, DEFAULT_CONTEXT_POLICY.fullTextCacheReadCharLimit) : null;
     } catch {
       return null;
+    }
+  }
+  function pdfAttachmentForItem(itemID, attachmentID) {
+    const item = getItem(attachmentID);
+    return isPdf(item) && conversationItemID(item) === itemID ? item : null;
+  }
+  async function readCurrentPdfText(source, itemID, attachmentID) {
+    const item = pdfAttachmentForItem(itemID, attachmentID);
+    if (!item) return "";
+    const parsed = await source.getParsedPdfText?.(item.id, { attachmentOnly: true });
+    if (parsed) return parsed;
+    const indexed = await readFulltextCache(getZ(), item);
+    if (indexed?.trim()) return indexed;
+    try {
+      const { text } = await getZ().PDFWorker.getFullText(item.id, null, true);
+      return text?.trim() ? text.slice(0, DEFAULT_CONTEXT_POLICY.fullTextCacheReadCharLimit) : "";
+    } catch {
+      return "";
     }
   }
   async function getPdfAttachments(Z3, itemID) {
@@ -10055,6 +10092,7 @@ html {
   // src/settings/paper-cache.ts
   var CACHE_FILE = "zotero-ai-sidebar-paper-cache.json";
   var writeQueue2 = Promise.resolve();
+  var paperCacheReadMemo = null;
   function getZotero() {
     return globalThis.Zotero;
   }
@@ -10071,20 +10109,107 @@ html {
   function isRecord4(value) {
     return !!value && typeof value === "object" && !Array.isArray(value);
   }
-  async function readFile() {
+  function invalidatePaperCacheReadCache() {
+    paperCacheReadMemo = null;
+  }
+  function isPaperCacheNotFoundError(error) {
+    const name = String(error?.name ?? "");
+    const code = String(error?.code ?? "");
+    const message = String(error?.message ?? "");
+    return name === "NotFoundError" || code === "ENOENT" || /NotFoundError|ENOENT|NS_ERROR_FILE_NOT_FOUND/i.test(message);
+  }
+  async function statPaperCacheFile(path4) {
+    const ioApi = globalThis.IOUtils;
+    if (typeof ioApi?.stat === "function") {
+      try {
+        const stat = await ioApi.stat(path4);
+        if (stat && typeof stat.size === "number") {
+          return {
+            known: true,
+            exists: true,
+            size: stat.size,
+            mtime: stat.lastModified ?? 0
+          };
+        }
+      } catch (error) {
+        if (isPaperCacheNotFoundError(error)) {
+          return { known: true, exists: false, size: 0, mtime: 0 };
+        }
+      }
+    }
     try {
-      const raw = await getZotero().File.getContentsAsync(cachePath(), "utf-8");
-      const parsed = JSON.parse(raw);
-      return isRecord4(parsed) ? parsed : {};
+      const nsFile = getZotero()?.File?.pathToFile?.(path4);
+      if (nsFile && typeof nsFile.exists === "function") {
+        if (!nsFile.exists()) {
+          return { known: true, exists: false, size: 0, mtime: 0 };
+        }
+        return {
+          known: true,
+          exists: true,
+          size: Number(nsFile.fileSize) || 0,
+          mtime: Number(nsFile.lastModifiedTime) || 0
+        };
+      }
     } catch {
+    }
+    return { known: false, exists: false, size: 0, mtime: 0 };
+  }
+  async function readFile() {
+    const path4 = cachePath();
+    const stat = await statPaperCacheFile(path4);
+    if (stat.known) {
+      if (!stat.exists) {
+        paperCacheReadMemo = { path: path4, exists: false, size: 0, mtime: 0, data: {} };
+        return {};
+      }
+      if (
+        paperCacheReadMemo &&
+        paperCacheReadMemo.path === path4 &&
+        paperCacheReadMemo.exists &&
+        paperCacheReadMemo.size === stat.size &&
+        paperCacheReadMemo.mtime === stat.mtime
+      ) {
+        return paperCacheReadMemo.data;
+      }
+    }
+    try {
+      const raw = await getZotero().File.getContentsAsync(path4, "utf-8");
+      const parsed = JSON.parse(raw);
+      const data = isRecord4(parsed) ? parsed : {};
+      if (stat.known && stat.exists) {
+        paperCacheReadMemo = {
+          path: path4,
+          exists: true,
+          size: stat.size,
+          mtime: stat.mtime,
+          data
+        };
+      } else {
+        invalidatePaperCacheReadCache();
+      }
+      return data;
+    } catch {
+      invalidatePaperCacheReadCache();
       return {};
     }
   }
   async function writeFile(file) {
+    const path4 = cachePath();
+    invalidatePaperCacheReadCache();
     await getZotero().File.putContentsAsync(
-      cachePath(),
-      JSON.stringify(file, null, 2)
+      path4,
+      JSON.stringify(file)
     );
+    const stat = await statPaperCacheFile(path4);
+    if (stat.known && stat.exists) {
+      paperCacheReadMemo = {
+        path: path4,
+        exists: true,
+        size: stat.size,
+        mtime: stat.mtime,
+        data: file
+      };
+    }
   }
   function normalizeEntry(value) {
     if (!isRecord4(value)) return null;
@@ -10104,7 +10229,7 @@ html {
   }
   function mutateEntry(itemID, mutate) {
     writeQueue2 = writeQueue2.catch(() => void 0).then(async () => {
-      const file = await readFile();
+      const file = { ...await readFile() };
       file[entryKey(itemID)] = mutate(normalizeEntry(file[entryKey(itemID)]));
       await writeFile(file);
     });
@@ -14044,8 +14169,9 @@ ${range.text}`,
           const itemID = currentItemID(options);
           if (itemID == null)
             return errorResult2("No Zotero item is currently selected.");
-          const parsedText = await options.source.getParsedPdfText?.(itemID);
-          let text2 = parsedText ? null : await getFrozenFullText(itemID);
+          const attachmentBound = options.pdfAttachmentID != null;
+          const parsedText = attachmentBound ? null : await options.source.getParsedPdfText?.(itemID);
+          let text2 = attachmentBound || parsedText ? null : await getFrozenFullText(itemID);
           if (text2 != null && isArxivTocBlock(text2)) text2 = null;
           if (text2 != null) {
             text2 = normalizeLatexSourceCommands(
@@ -14065,7 +14191,7 @@ ${range.text}`,
             text2 = truncateByTokenBudget(pdfText, policy.fullPdfTokenBudget);
             truncated = text2.length < pdfText.length;
             totalChars = pdfText.length;
-            await freezeFullText(itemID, text2);
+            if (!attachmentBound) await freezeFullText(itemID, text2);
           } else {
             totalChars = text2.length;
             sourceContext = await zoteroSourceContext(options, itemID);
@@ -14520,7 +14646,8 @@ ${file.text}`
       createAnnotatePassageTool(policy, highlightSession, colorDescription),
       createAppendToChildNoteTool(options)
     ];
-    return { tools, dispose: highlightSession.dispose };
+    // Local SIWC write scope: bind callbacks to the original item.
+    return { tools: tools.map(tool => ({ ...tool, targetItemID: options.itemID })), dispose: highlightSession.dispose };
   }
   function createGetCurrentPdfSelectionTool(options) {
     return {
@@ -14709,9 +14836,13 @@ ${text2}`,
     };
   }
   async function getToolPdfText(options, itemID) {
+    if (options.pdfAttachmentID != null && itemID === currentItemID(options)) {
+      return readCurrentPdfText(options.source, itemID, options.pdfAttachmentID);
+    }
     return options.source.getFullText(itemID);
   }
   async function fullTextSourceForTool(options) {
+    if (options.pdfAttachmentID != null) return "pdf";
     try {
       const arxivId = currentArxivId(options);
       if (arxivId && await hasArxivSource(arxivId)) return "arxiv";
@@ -15215,11 +15346,12 @@ ${text2}`,
           );
         }
         try {
-          const result = await options.appendToChildNote(content);
+          const result = await options.appendToChildNote(content, options.itemID);
           return {
             output: [
               "[Appended to Zotero child note]",
               `Note item ID: ${result.noteID}`,
+              `Target note: ${result.noteTitle || result.noteID}`,
               `Created new note: ${result.created ? "yes" : "no"}`,
               `Used Better Notes: ${result.usedBetterNotes ? "yes" : "no"}`,
               `Appended ${content.length} chars of Markdown.`
@@ -22376,6 +22508,7 @@ ${pinnedFullText}`,
   }
   var AnthropicProvider = class {
     async *stream(messages, systemPrompt, preset, signal, options = {}) {
+      options = _globalThis.localWebSearch?.extendOptions(options, signal) ?? options;
       const client = new Anthropic({
         apiKey: preset.apiKey,
         ...preset.baseUrl ? { baseURL: preset.baseUrl } : {},
@@ -30002,6 +30135,7 @@ ${str(snapshot)}`);
   }
   var OpenAIProvider = class {
     async *stream(messages, systemPrompt, preset, signal, options = {}) {
+      options = _globalThis.localWebSearch?.extendOptions(options, signal) ?? options;
       const client = new OpenAI({
         apiKey: preset.apiKey,
         ...preset.baseUrl ? { baseURL: preset.baseUrl } : {},
@@ -30533,7 +30667,7 @@ ${str(snapshot)}`);
   function openAIHostedToolSpecs(settings) {
     if (!settings) return [];
     const specs = [];
-    if (settings.webSearchMode !== "disabled") {
+    if (settings.webSearchMode !== "disabled" && !settings.localWebSearch) {
       specs.push({
         type: "web_search",
         search_context_size: settings.webSearchMode === "live" ? "high" : "medium"
@@ -30897,13 +31031,50 @@ ${frontBlock}` };
   }
 
   // src/providers/factory.ts
-  function getProvider(preset) {
+  // Local ChatGPT subscription adapter hooks (SIWC v1).
+  function isChatGPTPreset(preset) {
+    return preset?.extras?.authMode === "chatgpt_oauth";
+  }
+  function isAntigravityPreset(preset) {
+    return preset?.extras?.authMode === "antigravity_local";
+  }
+  function initializeAntigravity() {
+    return _globalThis.antigravity;
+  }
+  function initializeChatGPT() {
+    _globalThis.chatGPT?.configureTransport({ toInput: toOpenAIInput, runTool: runValidatedTool, usage: usageChunk });
+    // Opt-in isolated-profile acceptance bridge; no credential export.
+    if (_globalThis.chatGPT && Zotero.Prefs.get("extensions.zotero-ai-sidebar.trialAutomation", true) === true) {
+      // Isolated acceptance also exercises original API and translation paths.
+      _globalThis.chatGPT.createTrialProvider = preset => getProvider(preset);
+      _globalThis.chatGPT.trialTranslate = (text, preset, signal) => requestTranslation([{ role: "user", content: text }], preset, signal);
+      _globalThis.chatGPT.createTrialTools = itemID => createZoteroAgentToolSession({
+        itemID, source: zoteroContextSource,
+        appendToChildNote: (content, boundItemID) => appendAssistantContentToItemNote(Zotero.getMainWindow().document, boundItemID, content)
+      });
+    }
+    return _globalThis.chatGPT;
+  }
+  function hasModelCredentials(preset) {
+    if (isChatGPTPreset(preset)) return !!_globalThis.chatGPT?.available(preset);
+    if (isAntigravityPreset(preset)) return !!_globalThis.antigravity?.available(preset);
+    return !!preset?.apiKey?.trim();
+  }
+  function getBaseProvider(preset) {
+    if (isChatGPTPreset(preset)) return initializeChatGPT().provider();
+    if (isAntigravityPreset(preset)) return initializeAntigravity().provider();
     switch (preset.provider) {
       case "anthropic":
         return new AnthropicProvider();
       case "openai":
         return new OpenAIProvider();
     }
+  }
+
+  // Local reviewed terminology provider hook.
+  function getProvider(preset) {
+    const provider = getBaseProvider(preset);
+    return Zotero.Terminology ? Zotero.Terminology.wrapProvider(provider) : provider;
   }
 
   // src/translate/translator.ts
@@ -32016,19 +32187,39 @@ ${lines2.join("\n")}
     return root;
   }
 
+  function lruGet(cache, key) {
+    if (!cache.has(key)) return void 0;
+    const value = cache.get(key);
+    cache.delete(key);
+    cache.set(key, value);
+    return value;
+  }
+  function lruSet(cache, key, value, maxEntries) {
+    if (cache.has(key)) cache.delete(key);
+    cache.set(key, value);
+    if (maxEntries > 0) {
+      while (cache.size > maxEntries) {
+        const oldestKey = cache.keys().next().value;
+        cache.delete(oldestKey);
+      }
+    }
+    return value;
+  }
+
   // src/translate/full-document-assets.ts
   var PDF_RENDERER_URL = "chrome://zotero-ai-sidebar/content/pdf-figure-renderer.html";
+  var ASSET_PREVIEW_CACHE_MAX = 30;
   var pdfRenderers = /* @__PURE__ */ new WeakMap();
   var assetPreviewCaches = /* @__PURE__ */ new WeakMap();
   var nativePreviewID = 0;
-  async function loadFullTranslationAssetPreviews(document2, doc, onAsset) {
+  async function loadFullTranslationAssetPreviews(document2, doc, onAsset, mineruCacheKey) {
     const paths = [
       ...new Set(document2.blocks.flatMap((block) => block.assets ?? []))
     ];
     const previews = {};
-    if (paths.length && isPdfTranslationDocumentId(document2.arxivId)) {
+    if (paths.length && mineruCacheKey) {
       try {
-        await ensureMineruCachedAssets(document2.arxivId.slice(PDF_TRANSLATION_PREFIX.length));
+        await ensureMineruCachedAssets(mineruCacheKey);
       } catch (error) {
         for (const path4 of paths) {
           const preview = { sourcePath: path4, error: error instanceof Error ? error.message : String(error) };
@@ -32039,31 +32230,31 @@ ${lines2.join("\n")}
       }
     }
     for (const path4 of paths) {
-      const preview = await cachedPreview(document2.arxivId, path4, doc);
+      const preview = await cachedPreview(document2.arxivId, path4, doc, mineruCacheKey);
       previews[path4] = preview;
       onAsset?.(path4, preview);
     }
     return previews;
   }
-  function cachedPreview(arxivId, sourcePath2, doc) {
+  function cachedPreview(arxivId, sourcePath2, doc, mineruCacheKey) {
     let cache = assetPreviewCaches.get(doc);
     if (!cache) {
       cache = /* @__PURE__ */ new Map();
       assetPreviewCaches.set(doc, cache);
     }
-    const key = `${arxivId}\0${sourcePath2}`;
-    const cached2 = cache.get(key);
+    const key = JSON.stringify([arxivId, mineruCacheKey, sourcePath2]);
+    const cached2 = lruGet(cache, key);
     if (cached2) return cached2;
-    const pending2 = loadPreview(arxivId, sourcePath2, doc).then((preview) => {
-      if (preview.error) cache.delete(key);
+    const pending2 = loadPreview(arxivId, sourcePath2, doc, mineruCacheKey).then((preview) => {
+      if (preview.error && cache.get(key) === pending2) cache.delete(key);
       return preview;
     });
-    cache.set(key, pending2);
+    lruSet(cache, key, pending2, ASSET_PREVIEW_CACHE_MAX);
     return pending2;
   }
-  async function loadPreview(arxivId, sourcePath2, doc) {
+  async function loadPreview(arxivId, sourcePath2, doc, mineruCacheKey) {
     const mineru = isPdfTranslationDocumentId(arxivId);
-    const asset = mineru ? await readMineruAsset(arxivId.slice(PDF_TRANSLATION_PREFIX.length), sourcePath2) : await readArxivSourceAsset(arxivId, sourcePath2);
+    const asset = mineru ? await readMineruAsset(mineruCacheKey, sourcePath2) : await readArxivSourceAsset(arxivId, sourcePath2);
     if (!asset) return { sourcePath: sourcePath2, error: mineru ? "\u672A\u627E\u5230 PDF \u89E3\u6790\u56FE\u7247" : "\u672A\u627E\u5230 LaTeX \u56FE\u6E90" };
     try {
       if (asset.mediaType === "application/pdf") {
@@ -32397,15 +32588,11 @@ ${lines2.join("\n")}
     } else {
       paperFigureListCache.delete(itemID);
     }
+    paperFigureDataUrlCache.clear();
   }
   async function figureCacheIdentity(itemID) {
-    const selected = getItem2(itemID);
-    if (!selected) return null;
-    const root = typeof selected.parentID === "number" ? getItem2(selected.parentID) || selected : selected;
-    const itemKey = root.key || selected.key || "";
-    const pdfPath = await firstPdfPath(root, selected);
-    if (!itemKey || !pdfPath) return null;
-    return { itemKey, pdfPath };
+    const pdf = await resolveItemPdfForMineru(itemID);
+    return pdf ? { itemKey: pdf.itemKey, pdfPath: pdf.path } : null;
   }
   async function loadPaperFigures(itemID, context = {}) {
     if (itemID == null) return [];
@@ -32463,6 +32650,7 @@ ${lines2.join("\n")}
     }
     return { figures, cacheable };
   }
+  var PAPER_FIGURE_DATA_URL_CACHE_MAX = 40;
   var paperFigureDataUrlCache = /* @__PURE__ */ new Map();
   async function paperFigureCacheItemKey(itemID) {
     if (itemID == null) return "";
@@ -32470,11 +32658,13 @@ ${lines2.join("\n")}
   }
   async function readPaperFigureDataUrl(figure, doc, width = PAPER_FIGURE_THUMBNAIL_WIDTH, cacheItemKey) {
     const key = `${figure.id}:${width}:${cacheItemKey ?? ""}`;
-    const cached2 = paperFigureDataUrlCache.get(key);
+    const cached2 = lruGet(paperFigureDataUrlCache, key);
     if (cached2) return cached2;
     const pending2 = renderPaperFigureDataUrl(figure, doc, width, cacheItemKey);
-    paperFigureDataUrlCache.set(key, pending2);
-    pending2.catch(() => paperFigureDataUrlCache.delete(key));
+    lruSet(paperFigureDataUrlCache, key, pending2, PAPER_FIGURE_DATA_URL_CACHE_MAX);
+    pending2.catch(() => {
+      if (paperFigureDataUrlCache.get(key) === pending2) paperFigureDataUrlCache.delete(key);
+    });
     return pending2;
   }
   async function renderPaperFigureDataUrl(figure, doc, width, cacheItemKey) {
@@ -32516,13 +32706,13 @@ $$`;
     return latex;
   }
   async function mineruFigures(itemID) {
-    const identity = await figureCacheIdentity(itemID);
-    if (!identity) return [];
-    const { itemKey, pdfPath } = identity;
+    const pdf = await resolveItemPdfForMineru(itemID);
+    if (!pdf) return [];
     try {
-      const stat = await readPdfStat(pdfPath);
-      const cache = await loadMineruCache(itemKey, stat.size, stat.mtime);
+      const stat = await readPdfStat(pdf.path);
+      const cache = await loadMineruCacheForPdf(pdf, stat);
       if (!cache?.contentList) return [];
+      const itemKey = cache.cacheKey;
       const folder = appendLocalPath(mineruCacheFolder(itemKey), "assets");
       const io4 = zoteroIO();
       await ensureMineruPictureAssets(itemKey, cache.contentList, folder, io4);
@@ -33023,24 +33213,6 @@ $$`;
   function isRecord7(value) {
     return !!value && typeof value === "object" && !Array.isArray(value);
   }
-  async function firstPdfPath(root, selected) {
-    const candidates = isPdf2(selected) ? [selected] : (root.getAttachments?.() ?? []).map((id) => getItem2(id)).filter((item) => !!item && isPdf2(item));
-    for (const item of candidates) {
-      const path4 = await item.getFilePathAsync?.();
-      if (path4) return path4;
-    }
-    return null;
-  }
-  function isPdf2(item) {
-    return item.isPDFAttachment?.() === true || item.attachmentContentType === "application/pdf";
-  }
-  function getItem2(id) {
-    try {
-      return Zotero.Items?.get?.(id) || null;
-    } catch {
-      return null;
-    }
-  }
   function zoteroIO() {
     return globalThis.IOUtils;
   }
@@ -33056,16 +33228,10 @@ $$`;
     listeners.add(listener);
     return () => listeners.delete(listener);
   }
-  async function ensureMineruParse(itemID) {
-    const pdf = await resolveItemPdfForMineru(itemID);
-    if (!pdf) return publish("", { status: "no-pdf" });
+  async function ensureMineruParse(pdf) {
     const existing = inflight.get(pdf.itemKey);
     if (existing) return existing;
-    const pending2 = runParse({
-      itemKey: pdf.itemKey,
-      pdfPath: pdf.path,
-      fileName: pdf.name
-    });
+    const pending2 = runParse(pdf);
     inflight.set(pdf.itemKey, pending2);
     try {
       return await pending2;
@@ -33074,23 +33240,23 @@ $$`;
     }
   }
   async function runParse(pdf) {
-    const token = loadMineruSettings(zoteroPrefs()).token;
-    if (!token) return publish(pdf.itemKey, { status: "no-token" });
     publish(pdf.itemKey, {
       status: "parsing",
       message: uiText("\u6B63\u5728\u68C0\u67E5 PDF \u89E3\u6790\u7F13\u5B58\u2026", "Checking the PDF parse cache\u2026")
     });
     try {
-      const stat = await readPdfStat(pdf.pdfPath);
-      const cached2 = await loadMineruCache(pdf.itemKey, stat.size, stat.mtime);
+      const stat = await readPdfStat(pdf.path);
+      const cached2 = await loadMineruCacheForPdf(pdf, stat);
       if (cached2) return publish(pdf.itemKey, { status: "ready" });
+      const token = loadMineruSettings(zoteroPrefs()).token;
+      if (!token) return publish(pdf.itemKey, { status: "no-token" });
       publish(pdf.itemKey, {
         status: "parsing",
         message: uiText("\u6B63\u5728\u7528 MinerU \u89E3\u6790 PDF\u2026", "Parsing PDF with MinerU\u2026")
       });
-      const bytes = await readPdfBytes(pdf.pdfPath);
+      const bytes = await readPdfBytes(pdf.path);
       const parsed = await parsePdfWithMineru(
-        { name: pdf.fileName, bytes, dataId: pdf.itemKey },
+        { name: pdf.name, bytes, dataId: pdf.itemKey },
         {
           token,
           onProgress: (progress) => {
@@ -33137,7 +33303,7 @@ $$`;
   }
 
   // src/modules/pdf-parse-controls.ts
-  function renderPdfParseControls(doc, itemID, onTranslate, options) {
+  function renderPdfParseControls(doc, attachmentID, onTranslate, options) {
     const root = doc.createElement("span");
     root.className = "latex-source-controls pdf-parse-controls";
     const badge = doc.createElement("span");
@@ -33146,6 +33312,7 @@ $$`;
     retry.type = "button";
     retry.className = "arxiv-full-translation-button";
     retry.textContent = uiText("\u91CD\u8BD5\u89E3\u6790", "Retry parsing");
+    retry.addEventListener("click", onTranslate);
     const applyToken = doc.createElement("button");
     applyToken.type = "button";
     applyToken.className = "arxiv-full-translation-button";
@@ -33162,7 +33329,6 @@ $$`;
     toolbar.append(badge, retry, applyToken, translate);
     root.append(toolbar);
     let itemKey = "";
-    let generation = 0;
     let current;
     const openTokenSettings = () => options?.onConfigureToken?.();
     badge.addEventListener("click", () => {
@@ -33185,6 +33351,12 @@ $$`;
         translate.hidden = false;
         return;
       }
+      if (state.status === "unparsed") {
+        badge.textContent = uiText("PDF \u672A\u89E3\u6790", "PDF not parsed");
+        badge.removeAttribute("title");
+        translate.hidden = false;
+        return;
+      }
       if (state.status === "no-token") {
         badge.textContent = uiText("\u672A\u914D\u7F6E MinerU Token", "MinerU token is not configured");
         badge.removeAttribute("title");
@@ -33201,23 +33373,23 @@ $$`;
       badge.title = state.message;
       retry.hidden = false;
     };
-    const start = async () => {
-      const current2 = ++generation;
-      apply({ status: "parsing", message: uiText("\u6B63\u5728\u89E3\u6790 PDF\u2026", "Parsing PDF\u2026") });
-      const pdf = await resolveItemPdfForMineru(itemID);
-      if (current2 !== generation) return;
-      itemKey = pdf?.itemKey ?? "";
-      if (itemKey) {
-        const known = mineruParseState(itemKey);
-        if (known) apply(known);
+    const checkCache = async () => {
+      apply({ status: "parsing", message: uiText("\u6B63\u5728\u68C0\u67E5 PDF \u89E3\u6790\u7F13\u5B58\u2026", "Checking the PDF parse cache\u2026") });
+      try {
+        const pdf = await resolveItemPdfForMineru(attachmentID);
+        if (pdf?.attachmentID !== attachmentID) return apply({ status: "no-pdf" });
+        itemKey = pdf.itemKey;
+        const checking = current;
+        const stat = await readPdfStat(pdf.path);
+        const cached2 = await loadMineruCacheForPdf(pdf, stat);
+        if (current !== checking) return;
+        if (inflight.has(itemKey)) return apply(mineruParseState(itemKey));
+        if (cached2) return apply({ status: "ready" });
+        apply({ status: loadMineruSettings(zoteroPrefs()).token ? "unparsed" : "no-token" });
+      } catch (error) {
+        apply({ status: "error", message: errorMessage(error) });
       }
-      const result = await ensureMineruParse(itemID);
-      if (current2 !== generation) return;
-      apply(result);
     };
-    retry.addEventListener("click", () => {
-      void start();
-    });
     const unwatch = watchMineruParse((key, state) => {
       if (!root.isConnected) {
         unwatch();
@@ -33225,7 +33397,7 @@ $$`;
       }
       if (itemKey && key === itemKey) apply(state);
     });
-    void start();
+    void checkCache();
     return root;
   }
 
@@ -33405,7 +33577,7 @@ $$`;
           if (path4 === oldPath) {
             await Z3.File.putContentsAsync(
               newPath,
-              JSON.stringify(parsed, null, 2)
+              JSON.stringify(parsed)
             );
           }
           return parsed;
@@ -33418,7 +33590,7 @@ $$`;
   async function writeThreads(threads) {
     await getZotero3().File.putContentsAsync(
       chatHistoryPath(),
-      JSON.stringify(threads, null, 2)
+      JSON.stringify(threads)
     );
   }
   function normalizeMessages(value) {
@@ -67005,6 +67177,9 @@ ${content}` : "";
   var ROOT_ID = "zai-root";
   var TOGGLE_BUTTON_ID = "zai-toggle-button";
   var FLOATING_TOGGLE_ID = "zai-floating-toggle";
+  var SIDEBAR_STYLESHEET_ID = "zai-sidebar-stylesheet";
+  var KATEX_STYLESHEET_ID = "zai-katex-stylesheet";
+  var LAYOUT_SAVE_DEBOUNCE_MS = 300;
   var READER_LAYOUT_PREF_KEY = "extensions.zotero-ai-sidebar.readerLayout";
   var contextPolicy = DEFAULT_CONTEXT_POLICY;
   var DEFAULT_AI_COLUMN_WIDTH = 380;
@@ -67068,7 +67243,7 @@ ${content}` : "";
   var activeRouteHighlights = /* @__PURE__ */ new Map();
   var readerByAttachmentID = /* @__PURE__ */ new Map();
   var pdfQuoteLocateCache = /* @__PURE__ */ new Map();
-  var SELECTION_MONITOR_MS = 60;
+  var SELECTION_MONITOR_MS = 200;
   var PDF_QUOTE_MIN_CHARS = 32;
   var PDF_QUOTE_MAX_PER_RENDER = 24;
   var PDF_QUOTE_BUTTON_LIMIT = 300;
@@ -67191,6 +67366,10 @@ ${content}` : "";
     const tabID = win?.Zotero_Tabs?.selectedID;
     return tabID ? Zotero.Reader?.getByTabID?.(tabID) : null;
   }
+  function currentPdfAttachment(mount, itemID) {
+    const reader = getActiveReader(hostWindowForMount(mount));
+    return pdfAttachmentForItem(itemID, readerAttachmentID(reader));
+  }
   function getActiveReaderForItem(win, itemID) {
     if (!win || itemID == null) return null;
     const reader = getActiveReader(win);
@@ -67208,13 +67387,81 @@ ${content}` : "";
     const draft = getStoredSelectionAnnotation(itemID);
     return getReaderForAttachmentOrItem(win, itemID, draft?.attachmentID ?? null);
   }
+  var trackedReaderWindows = /* @__PURE__ */ new WeakSet();
+  function isWindowStale(targetWin) {
+    if (!targetWin) return true;
+    try {
+      if (targetWin.closed) return true;
+      const frame = targetWin.frameElement;
+      if (frame && frame.isConnected === false) return true;
+      if (targetWin.document && targetWin.document.defaultView === null) return true;
+    } catch {
+      return true;
+    }
+    return false;
+  }
+  function isReaderAlive(reader) {
+    if (!reader) return false;
+    try {
+      if (reader._closed === true || reader.closed === true) return false;
+      const readerAPI = typeof Zotero !== "undefined" ? Zotero.Reader : null;
+      if (Array.isArray(readerAPI?._readers) && !readerAPI._readers.includes(reader)) {
+        return false;
+      }
+      const windows = activeReaderWindows(reader);
+      if (windows.length > 0 && windows.every((win) => isWindowStale(win))) {
+        return false;
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  function pruneClosedReaders() {
+    for (const [attID, reader] of Array.from(readerByAttachmentID.entries())) {
+      if (!isReaderAlive(reader) || !readerHasAttachmentID(reader, attID)) {
+        readerByAttachmentID.delete(attID);
+      }
+    }
+  }
+  function trackReaderForAttachment(attachmentID, reader) {
+    pruneClosedReaders();
+    if (attachmentID == null || !isReaderAlive(reader)) return;
+    readerByAttachmentID.set(attachmentID, reader);
+    for (const readerWin of activeReaderWindows(reader)) {
+      if (isWindowStale(readerWin) || trackedReaderWindows.has(readerWin)) continue;
+      trackedReaderWindows.add(readerWin);
+      const onClose = (event) => {
+        if (event?.target && event.target !== readerWin && event.target !== readerWin.document) return;
+        trackedReaderWindows.delete(readerWin);
+        try {
+          readerWin.removeEventListener("unload", onClose, false);
+          readerWin.removeEventListener("pagehide", onClose, false);
+        } catch {
+        }
+        for (const [attID, stored] of Array.from(readerByAttachmentID.entries())) {
+          if (stored === reader) readerByAttachmentID.delete(attID);
+        }
+      };
+      try {
+        readerWin.addEventListener("unload", onClose, false);
+        readerWin.addEventListener("pagehide", onClose, false);
+      } catch {
+      }
+    }
+  }
   function getReaderForAttachmentOrItem(win, itemID, attachmentID) {
     const active = getActiveReaderForItem(win, itemID);
     if (!attachmentID || readerHasAttachmentID(active, attachmentID)) {
       return active;
     }
     const cached2 = readerByAttachmentID.get(attachmentID);
-    if (readerHasAttachmentID(cached2, attachmentID)) return cached2;
+    if (cached2) {
+      if (isReaderAlive(cached2) && readerHasAttachmentID(cached2, attachmentID)) {
+        return cached2;
+      }
+      readerByAttachmentID.delete(attachmentID);
+    }
     const readers = allZoteroReaders();
     const exact = readers.filter(
       (reader) => readerHasAttachmentID(reader, attachmentID)
@@ -67934,12 +68181,18 @@ ${content}` : "";
     }
     return null;
   }
+  var OVERVIEW_SECTION_CACHE_MAX = 30;
   var overviewSectionCache = /* @__PURE__ */ new Map();
   function cachedArxivSections(arxivId) {
-    let pending2 = overviewSectionCache.get(arxivId);
+    let pending2 = lruGet(overviewSectionCache, arxivId);
     if (!pending2) {
       pending2 = loadArxivSectionsForArxivId(arxivId);
-      overviewSectionCache.set(arxivId, pending2);
+      lruSet(overviewSectionCache, arxivId, pending2, OVERVIEW_SECTION_CACHE_MAX);
+      pending2.catch(() => {
+        if (overviewSectionCache.get(arxivId) === pending2) {
+          overviewSectionCache.delete(arxivId);
+        }
+      });
     }
     return pending2;
   }
@@ -68961,21 +69214,17 @@ ${directory}`);
     }
     const pdf = await firstPdfAttachment(root, selected);
     if (!pdf) return { paperUrl };
-    const markdown = await mineruMarkdownAttachment(
-      pdf,
-      root.key || selected.key || ""
-    );
+    const markdown = await mineruMarkdownAttachment(pdf, root);
     return { paperUrl, attachment: markdown ?? pdf };
   }
-  async function mineruMarkdownAttachment(pdf, itemKey) {
-    if (!itemKey) return void 0;
+  async function mineruMarkdownAttachment(pdf, root) {
     try {
       const stat = await readPdfStat(pdf.path);
-      const cached2 = await loadMineruCache(itemKey, stat.size, stat.mtime);
+      const cached2 = await loadMineruCacheForPdf({ ...pdf, root }, stat);
       if (!cached2?.markdown?.trim()) return void 0;
       return {
         kind: "markdown",
-        path: appendLocalPath(mineruCacheFolder(itemKey), "full.md"),
+        path: appendLocalPath(mineruCacheFolder(cached2.cacheKey), "full.md"),
         name: `${pdf.name.replace(/\.pdf$/i, "") || "paper"}.md`,
         mimeType: "text/plain"
       };
@@ -69003,6 +69252,8 @@ ${directory}`);
         return {
           kind: "pdf",
           path: path4,
+          itemKey: mineruAttachmentKey(item),
+          attachmentID: item.id,
           name: fileName(path4) || "paper.pdf",
           mimeType: "application/pdf"
         };
@@ -69284,6 +69535,40 @@ ${block.text}`
       ...selection.pageLabel ? { pageLabel: selection.pageLabel } : {},
       position: clonePlainRecord(selection.position) ?? selection.position
     };
+  }
+
+  // Local multi-note management bridge.
+  var localMultiNotes;
+  function getMultiNotes() {
+    if (!localMultiNotes) {
+      localMultiNotes = createMultiNoteManager({
+        Zotero, text: uiText, sidebar: findSidebarStateByDocument,
+        itemID: sidebar => states2.get(sidebar.mount)?.itemID ?? null,
+        parent: parentItemForDedicatedLookup, children: childNotesForItem,
+        ensureParent: parentItemForDedicatedNotes, title: noteTitle,
+        isRoute: isReadingRouteNote, visible: isNoteColumnVisible,
+        save: saveVisibleNoteBeforeSwitch, show: showNoteWindow,
+        fallback: resolveTargetNote, html: assistantContentToNoteHTML,
+        insert: insertHTMLIntoNote, refreshNote: refreshVisibleNoteWindow,
+        hide: sidebar => {
+          sidebar.overviewActive = false;
+          sidebar.noteItemID = void 0;
+          sidebar.noteEditorCleanup?.();
+          sidebar.noteEditorCleanup = void 0;
+          sidebar.noteMount.replaceChildren();
+          setNoteColumnVisible(sidebar, false);
+          updateOpenNoteButton(sidebar);
+        }
+      });
+      Zotero.AISidebarNotes = localMultiNotes;
+    }
+    return localMultiNotes;
+  }
+  async function resolveOpenPanelNote(itemID) {
+    const current = itemID == null ? null : getZoteroItem(itemID);
+    if (isZoteroNote(current) && !current.deleted) return { note: current, created: false };
+    const note = getMultiNotes().remembered(itemID);
+    return note ? { note, created: false } : resolveTargetNote(itemID);
   }
 
   // src/modules/note-dedicated.ts
@@ -76550,7 +76835,7 @@ ${manifest}`
     return state.presets.filter(isPresetConfigured);
   }
   function isPresetConfigured(preset) {
-    return !!preset.apiKey.trim() && !!preset.model.trim();
+    return hasModelCredentials(preset) && !!preset.model.trim();
   }
   function agentPermissionMode(preset) {
     return preset?.extras?.agentPermissionMode === "yolo" ? "yolo" : "default";
@@ -76576,6 +76861,7 @@ ${manifest}`
     state.presets = index >= 0 ? state.presets.map((p3) => p3.id === next.id ? next : p3) : [...state.presets, next];
   }
   function presetSelectLabel(preset) {
+    if (isAntigravityPreset(preset)) return `${preset.label} (Antigravity)`;
     return `${preset.label} (${preset.provider})`;
   }
   function updateToolbarOption(mount, preset) {
@@ -76589,6 +76875,21 @@ ${manifest}`
     }
   }
   async function testPresetConnectivity(preset, signal) {
+    if (isAntigravityPreset(preset)) {
+      const ag = initializeAntigravity();
+      if (!ag) throw new Error("Antigravity 本地伴读模块尚未初始化。");
+      return ag.testConnectivity(preset, signal);
+    }
+    if (isChatGPTPreset(preset)) {
+      if (!hasModelCredentials(preset)) throw new Error("请先登录 ChatGPT 并选择可用模型。");
+      let text = "";
+      for await (const chunk of getProvider(preset).stream([{ role: "user", content: "请只回复：连接成功。" }], "中文阅读助手连接测试。", preset, signal)) {
+        if (chunk.type === "error") throw new Error(chunk.message);
+        if (chunk.type === "text_delta") text += chunk.text;
+      }
+      if (!text.trim()) throw new Error("ChatGPT 测试完成但未返回文本。");
+      return { preset, message: "ChatGPT 订阅连接成功：" + preset.model };
+    }
     if (!preset.apiKey.trim()) throw new Error("API Key \u4E3A\u7A7A");
     if (!preset.model.trim()) throw new Error("Model \u4E3A\u7A7A");
     if (preset.provider === "openai") {
@@ -76617,6 +76918,7 @@ ${manifest}`
     };
   }
   async function detectOpenAIModelTransports(preset, signal) {
+    if (isChatGPTPreset(preset) || isAntigravityPreset(preset)) return preset;
     if (preset.provider !== "openai") return preset;
     const models = [
       ...new Set(
@@ -76675,6 +76977,8 @@ ${manifest}`
     };
   }
   async function testPresetPromptCache(preset, signal, options = {}) {
+    if (isChatGPTPreset(preset)) throw new Error("ChatGPT 订阅通道不使用普通 API 缓存测试。");
+    if (isAntigravityPreset(preset)) throw new Error("Antigravity 本地伴读通道不使用普通 API 缓存测试。");
     if (!preset.apiKey.trim()) throw new Error("API Key \u4E3A\u7A7A");
     if (!preset.model.trim()) throw new Error("Model \u4E3A\u7A7A");
     if (preset.provider !== "openai") throw new Error("\u4EC5\u652F\u6301 OpenAI \u517C\u5BB9\u9884\u8BBE");
@@ -77693,10 +77997,13 @@ ${promptCacheTestText(options.pinnedFullText)}`
       panel.append(
         renderContextCard(
           doc,
+          hostWindowForMount(mount),
           state.itemID,
           state.networkDiagramTarget || sidebar?.overviewNav?.activeView === "network" ? sidebar?.networkDiagramDraftRepositoryURL : void 0
         )
       );
+      const weeklyBanner = typeof _globalThis !== "undefined" ? _globalThis.weeklyOps?.renderBanner?.(doc, hostWindowForMount(mount)) : null;
+      if (weeklyBanner) panel.append(weeklyBanner);
       panel.append(renderMessages(doc, mount, state));
       panel.append(renderInput(doc, mount, state));
     } catch (err2) {
@@ -77888,7 +78195,7 @@ ${promptCacheTestText(options.pinnedFullText)}`
         }
       }
       menu.toggleAttribute("open");
-      if (menu.classList.contains("header-layout-menu")) {
+      if (menu.classList.contains("header-layout-menu") && !menu.closest(".header-actions-menu")) {
         if (menu.hasAttribute("open")) {
           const rect = summary.getBoundingClientRect();
           const viewportWidth = doc.defaultView?.innerWidth ?? rect.right + 210;
@@ -78101,6 +78408,13 @@ ${promptCacheTestText(options.pinnedFullText)}`
       void toggleAskMode(win, askBtn);
     });
     settings.title = uiText("\u6253\u5F00 AI \u5BF9\u8BDD\u5B8C\u6574\u8BBE\u7F6E", "Open full AI chat settings");
+    const usageNotice = renderWebUsageNoticeChip(
+      doc,
+      mount,
+      state.localUiSettings.chatSendMode === "web"
+    );
+    openNote.classList.toggle("is-open", noteWindowOpen);
+    const headerSpacer = el(doc, "span", "zai-header-spacer");
     if (state.localUiSettings.chatLayout === "compact") {
       const { menu, content: menuContent } = compactMenu(
         doc,
@@ -78108,14 +78422,20 @@ ${promptCacheTestText(options.pinnedFullText)}`
         "\u22EF",
         uiText("\u66F4\u591A\u5BF9\u8BDD\u529F\u80FD", "More chat actions")
       );
+      layoutMenu.setAttribute("open", "");
+      const weeklyOpsBtn = typeof _globalThis !== "undefined" ? _globalThis.weeklyOps?.createHeaderMenuItem?.(doc, win) : null;
       menuContent.append(
+        askBtn,
         copyAll,
         clear,
         settings,
+        ...(weeklyOpsBtn ? [weeklyOpsBtn] : []),
         renderFontIconMenu(doc, mount, state),
-        renderCopyDebugToggle(doc, mount, state)
+        usageNotice,
+        renderCopyDebugToggle(doc, mount, state),
+        layoutMenu
       );
-      bottomRow.append(openNote, layoutMenu, askBtn, menu, collapse);
+      bottomRow.append(openNote, headerSpacer, menu, collapse);
       bar.append(bottomRow);
     } else {
       bottomRow.append(
@@ -78123,8 +78443,10 @@ ${promptCacheTestText(options.pinnedFullText)}`
         layoutMenu,
         askBtn,
         settings,
+        usageNotice,
         renderFontIconMenu(doc, mount, state),
         renderCopyDebugToggle(doc, mount, state),
+        headerSpacer,
         collapse
       );
       bar.append(bottomRow);
@@ -78318,12 +78640,16 @@ ${promptCacheTestText(options.pinnedFullText)}`
         systemPrompt = void 0;
       }
       if (state.itemID != null && messagesContainPaperFrontBlock(state.messages)) {
+        const latestContext = state.messages.findLast(message => !!message.context?.fullTextSource)?.context;
         frontBlock = await resolvePinnedFullText(
           state.itemID,
           zoteroContextSource,
           contextPolicy,
-          { force: shouldExportWholePaperFrontBlock(state.messages) }
-        );
+          {
+            force: shouldExportWholePaperFrontBlock(state.messages),
+            pdfAttachmentID: latestContext?.pdfAttachmentID
+          }
+        ).catch(() => void 0);
       }
     }
     const markdown = formatConversationMarkdown(
@@ -78685,7 +79011,7 @@ ${promptCacheTestText(options.pinnedFullText)}`
     };
     doc.defaultView?.setTimeout(poll, 200);
   }
-  function renderContextCard(doc, itemID, repositoryURL) {
+  function renderContextCard(doc, win, itemID, repositoryURL) {
     const item = safeGetItem(itemID);
     const title = item && typeof item.getField === "function" ? item.getField("title") || uiText("\u672A\u9009\u62E9\u6761\u76EE", "No item selected") : uiText("\u672A\u9009\u62E9\u6761\u76EE", "No item selected");
     const card = el(doc, "div", "ctx-card");
@@ -78716,38 +79042,36 @@ ${promptCacheTestText(options.pinnedFullText)}`
       el(doc, "span", "ctx-item-id", `Item ID: ${itemID ?? "none"}`)
     );
     card.append(el(doc, "div", "ctx-title", title), metaRow);
+    const reader = getActiveReaderForItem(win, itemID);
+    const attachmentID = readerAttachmentID(reader);
+    if (!isPdf(getItem(attachmentID))) return card;
+    const tabID = win.Zotero_Tabs.selectedID;
     const arxivId = resolveArxivIdForItemID(itemID);
-    const openTranslation = () => {
+    const openTranslation = (source) => () => {
       const sidebar = findSidebarStateByDocument(doc);
-      if (sidebar) void showFullTranslation(sidebar);
+      if (sidebar && win.Zotero_Tabs.selectedID === tabID && readerAttachmentID(getActiveReader(win)) === attachmentID) {
+        void showFullTranslation(sidebar, source);
+      }
     };
     const entry = doc.createElement("span");
     entry.className = "full-translation-entry";
+    const appendPdfControls = () => entry.append(
+      renderPdfParseControls(doc, attachmentID, openTranslation("pdf"), {
+        onConfigureToken: () => openAddonPreferences(doc, "zai-mineru-token")
+      })
+    );
     if (arxivId) {
       entry.append(
-        renderLatexSourceControls(doc, arxivId, openTranslation, {
+        renderLatexSourceControls(doc, arxivId, openTranslation("latex"), {
           onAvailability: (result) => {
             const existing = entry.querySelector(".pdf-parse-controls");
-            if (result === "available") {
-              existing?.remove();
-              return;
-            }
-            if (!existing && itemID != null) {
-              entry.append(
-                renderPdfParseControls(doc, itemID, openTranslation, {
-                  onConfigureToken: () => openAddonPreferences(doc, "zai-mineru-token")
-                })
-              );
-            }
+            if (result === "available") existing?.remove();
+            else if (!existing) appendPdfControls();
           }
         })
       );
-    } else if (itemID != null) {
-      entry.append(
-        renderPdfParseControls(doc, itemID, openTranslation, {
-          onConfigureToken: () => openAddonPreferences(doc, "zai-mineru-token")
-        })
-      );
+    } else {
+      appendPdfControls();
     }
     if (entry.childElementCount) metaRow.append(entry);
     return card;
@@ -79492,7 +79816,7 @@ ${promptCacheTestText(options.pinnedFullText)}`
     const webPromptStopping = webPromptBusy && state.messages.some(
       (message) => isWebPromptUserMessage(message) && !!message.task && !message.task.completedAt && !message.task.cancelledAt && !message.task.error
     );
-    const canSubmit = (state.networkDiagramTarget ? !!preset?.apiKey && !!preset.model : webPromptTarget || !!preset?.apiKey && !!preset.model) && (state.networkDiagramTarget ? !state.sending && !networkDiagramBusy : (!conversationSending || queueAllowed) && !webPromptBusy);
+    const canSubmit = (state.networkDiagramTarget ? hasModelCredentials(preset) && !!preset?.model : webPromptTarget || hasModelCredentials(preset) && !!preset?.model) && (state.networkDiagramTarget ? !state.sending && !networkDiagramBusy : (!conversationSending || queueAllowed) && !webPromptBusy);
     input2.placeholder = state.networkDiagramTarget ? networkDiagramBusy ? uiText("\u7F51\u7EDC\u56FE\u5206\u6790\u4E2D\u2026\u53EF\u5728\u4E0A\u65B9\u4EFB\u52A1\u5361\u505C\u6B62", "Analyzing diagram\u2026 stop it from the task card above") : uiText("\u8F93\u5165\u7F51\u7EDC\u56FE\u4F18\u5316\u8981\u6C42\u2026\uFF08Enter \u53D1\u9001\uFF0CShift+Enter \u6362\u884C\uFF09", "Describe how to refine the diagram\u2026 (Enter to send, Shift+Enter for a new line)") : webPromptTarget ? webPromptBusy ? uiText(`${webProviderName2(state, state.localUiSettings.webPromptProvider)} \u6B63\u5728\u5904\u7406\u4E0A\u4E00\u6761\u8BF7\u6C42\u2026`, `${webProviderName2(state, state.localUiSettings.webPromptProvider)} is processing the previous request\u2026`) : uiText(`\u53D1\u9001\u5230 ${webProviderName2(state, state.localUiSettings.webPromptProvider)}\u2026\uFF08Enter \u53D1\u9001\uFF09`, `Send to ${webProviderName2(state, state.localUiSettings.webPromptProvider)}\u2026 (Enter to send)`) : preset ? conversationSending ? queueAllowed ? uiText("AI \u56DE\u7B54\u4E2D\u2026\u5F53\u524D\u56DE\u590D\u7ED3\u675F\u540E\u5C06\u6309\u987A\u5E8F\u6267\u884C\u961F\u5217\u91CC\u7684\u6D88\u606F", "AI is responding\u2026 queued messages will run in order when it finishes") : uiText("AI \u56DE\u7B54\u4E2D\u2026\u7B49\u5F85\u7ED3\u675F\u540E\u518D\u53D1\u9001\uFF08\u8BBE\u7F6E\u53EF\u5F00\u542F\u53D1\u9001\u4E2D\u6392\u961F\uFF09", "AI is responding\u2026 wait until it finishes to send (enable queuing while sending in Settings)") : uiText("\u95EE\u70B9\u4EC0\u4E48... (Enter \u53D1\u9001\uFF0CShift+Enter \u6362\u884C)", "Ask something... (Enter to send, Shift+Enter for a new line)") : uiText("\u5148\u6DFB\u52A0\u4E00\u4E2A\u6A21\u578B\u9884\u8BBE\u3002", "Add a model preset first.");
     input2.disabled = (state.networkDiagramTarget ? !preset : !webPromptTarget && !preset) || state.networkDiagramTarget === true && networkDiagramBusy;
     input2.value = state.draftText;
@@ -79798,10 +80122,7 @@ ${promptCacheTestText(options.pinnedFullText)}`
       if (!getStoredSelectedText(state.itemID)) {
         composerSwitchers.append(renderPaperPinSwitcher(doc, mount, state));
       }
-      composerSwitchers.append(
-        renderWebUsageNoticeChip(doc, mount, webPromptTarget)
-      );
-      row.append(inputStack, composerSwitchers);
+      row.append(inputStack);
     } else {
       row.append(inputStack);
     }
@@ -79822,15 +80143,18 @@ ${promptCacheTestText(options.pinnedFullText)}`
       status,
       { selectedChatPreset, renderPanel }
     );
+    const actionBar = el(doc, "div", "composer-action-bar");
+    const actionLeft = el(doc, "div", "composer-action-left");
+    const actionRight = el(doc, "div", "composer-action-right");
     if (!state.networkDiagramTarget) {
       const { menu: attachmentMenu, content: attachmentMenuContent } = compactMenu(doc, "composer-attachment-menu", "\uFF0B", uiText("\u6DFB\u52A0\u622A\u56FE\u6216\u56FE\u7247", "Attach screenshot or image"));
       attachmentMenuContent.append(screenshotAttach, imageAttach);
-      row.append(attachmentMenu);
+      actionLeft.append(attachmentMenu, composerSwitchers);
     }
     const send = buttonEl(doc, conversationSending ? uiText("\u2191 \u6392\u961F", "\u2191 Queue") : "\u2191");
     send.className = conversationSending ? "send-btn send-queue-btn" : "send-btn";
     send.disabled = !canSubmit;
-    send.title = webPromptTarget ? uiText("\u53D1\u9001\u5230 Web Prompt Hub\uFF1B\u672A\u767B\u5F55\u65F6\u4F1A\u63D0\u793A\u914D\u7F6E\u7F51\u9875\u8D26\u53F7", "Send to Web Prompt Hub; you'll be prompted to configure a web account if needed") : preset ? !preset.apiKey || !preset.model ? uiText("\u8BF7\u5148\u586B\u5199 API Key \u548C Model ID", "Enter the API key and model ID first") : conversationSending ? uiText("\u52A0\u5165\u961F\u5217\uFF1A\u5F53\u524D\u56DE\u590D\u7ED3\u675F\u540E\u6309\u987A\u5E8F\u6267\u884C", "Queue this message to run after the current response") : uiText("\u53D1\u9001", "Send") : uiText("\u53D1\u9001", "Send");
+    send.title = webPromptTarget ? uiText("\u53D1\u9001\u5230 Web Prompt Hub\uFF1B\u672A\u767B\u5F55\u65F6\u4F1A\u63D0\u793A\u914D\u7F6E\u7F51\u9875\u8D26\u53F7", "Send to Web Prompt Hub; you'll be prompted to configure a web account if needed") : preset ? !hasModelCredentials(preset) || !preset.model ? uiText("\u8BF7\u5148\u586B\u5199 API Key \u548C Model ID", "Enter the API key and model ID first") : conversationSending ? uiText("\u52A0\u5165\u961F\u5217\uFF1A\u5F53\u524D\u56DE\u590D\u7ED3\u675F\u540E\u6309\u987A\u5E8F\u6267\u884C", "Queue this message to run after the current response") : uiText("\u53D1\u9001", "Send") : uiText("\u53D1\u9001", "Send");
     send.setAttribute("aria-label", conversationSending ? uiText("\u52A0\u5165\u961F\u5217", "Queue message") : uiText("\u53D1\u9001", "Send"));
     send.addEventListener(
       "click",
@@ -79840,7 +80164,7 @@ ${promptCacheTestText(options.pinnedFullText)}`
         composerMessageContent(input2.value, state)
       )
     );
-    row.append(send);
+    actionRight.append(send);
     if (conversationSending || webPromptStopping) {
       const stop = buttonEl(doc, uiText("\u505C\u6B62", "Stop"));
       stop.className = "stop-btn";
@@ -79851,8 +80175,10 @@ ${promptCacheTestText(options.pinnedFullText)}`
           cancelActiveChatTask(mount, state);
         }
       });
-      row.append(stop);
+      actionRight.append(stop);
     }
+    actionBar.append(actionLeft, actionRight);
+    row.append(actionBar);
     if (!state.networkDiagramTarget) {
       const selectionChip = state.chatSelectionQuote ? renderChatSelectionChip(doc, mount, state) : renderSelectionChip(doc, mount, state);
       if (selectionChip) row.prepend(selectionChip);
@@ -81189,29 +81515,50 @@ ${importedAnswer}`;
     left.hidden = status.hidden;
     footer.classList.toggle("composer-footer-status-empty", Boolean(left.hidden));
     const sendMode = renderSendTargetSwitcher(doc, mount, state);
+    const { menu: optionsMenu, content: optionsContent } = compactMenu(
+      doc,
+      "composer-options-menu",
+      "\u2699",
+      uiText("\u53D1\u9001\u6A21\u5F0F\u4E0E\u63A8\u7406\u9009\u9879", "Send mode & reasoning options")
+    );
+    const modeRow = el(doc, "div", "composer-option-row");
+    modeRow.append(el(doc, "span", "composer-option-label", uiText("\u53D1\u9001\u6A21\u5F0F", "Mode")), sendMode);
+    optionsContent.append(modeRow);
     if (state.localUiSettings.chatSendMode === "api") {
       actions.classList.add("composer-footer-actions-api");
       actions.append(
         renderPresetSwitcher(doc, mount, state),
-        renderModelSwitcher(doc, mount, state),
-        renderComposerReasoningSelect(
-          doc,
-          selectedChatPreset(state) ?? selectedPreset(state),
-          conversationIsSending(state, state.activeConversationID),
-          (preset) => {
-            upsertPreset(state, preset);
-            persist(state);
-          }
-        ),
+        renderModelSwitcher(doc, mount, state)
+      );
+      const reasoning = renderComposerReasoningSelect(
+        doc,
+        selectedChatPreset(state) ?? selectedPreset(state),
+        conversationIsSending(state, state.activeConversationID),
+        (preset) => {
+          upsertPreset(state, preset);
+          persist(state);
+        }
+      );
+      if (!reasoning.hidden) {
+        const reasoningRow = el(doc, "div", "composer-option-row");
+        reasoningRow.append(el(doc, "span", "composer-option-label", uiText("\u63A8\u7406\u6863\u4F4D", "Reasoning")), reasoning);
+        optionsContent.append(reasoningRow);
+      } else {
+        optionsContent.append(reasoning);
+      }
+      const yoloRow = el(doc, "div", "composer-option-row");
+      yoloRow.append(
+        el(doc, "span", "composer-option-label", uiText("\u5DE5\u5177\u6743\u9650", "Tool mode")),
         renderYoloToggle(doc, mount, state)
       );
+      optionsContent.append(yoloRow);
     } else {
       actions.append(
         renderWebPromptProviderSwitcher(doc, mount, state),
         renderWebAccountButton(doc, mount, state)
       );
     }
-    footer.append(sendMode, actions, left);
+    footer.append(actions, left, optionsMenu);
     return footer;
   }
   function renderSendTargetSwitcher(doc, mount, state) {
@@ -81975,7 +82322,7 @@ ${importedAnswer}`;
     const settings = loadToolSettings(zoteroPrefs());
     const preset = selectedChatPreset(state);
     const webMode = state.localUiSettings.chatSendMode === "web";
-    const enabledForPreset = preset?.provider === "openai";
+    const enabledForPreset = preset?.provider === "openai" || _globalThis.localWebSearch?.available();
     const mode = settings.webSearchMode;
     const enabled = mode !== "disabled";
     const wrap = el(doc, "div", `web-search-switcher web-search-${mode}`);
@@ -81984,6 +82331,11 @@ ${importedAnswer}`;
     trigger.className = "web-search-trigger";
     trigger.textContent = enabled ? uiText("\u{1F310}\xA0\u8054\u7F51", "\u{1F310}\xA0Web search") : uiText("\u8054\u7F51", "Web search");
     trigger.title = webMode ? uiText("WEB \u6A21\u5F0F\u4F7F\u7528\u7F51\u9875\u81EA\u8EAB\u7684\u8054\u7F51\u80FD\u529B\uFF1B\u6B64\u5F00\u5173\u4EC5\u7528\u4E8E API \u6A21\u5F0F", "WEB mode uses the website's own search; this switch applies only to API mode") : enabledForPreset ? webSearchToggleTitle(mode) : uiText("\u8054\u7F51\u5DE5\u5177\u76EE\u524D\u4EC5\u5BF9 OpenAI Responses \u517C\u5BB9\u914D\u7F6E\u751F\u6548", "The web search tool currently works only with OpenAI Responses-compatible configurations");
+    if (!webMode && _globalThis.localWebSearch?.available()) {
+      trigger.title = enabled
+        ? uiText("通用网页搜索已开启（DeepSeek）；支持官网、文档和学术网站。点击关闭。", "General web search is on (DeepSeek). Click to turn off.")
+        : uiText("通用网页搜索已关闭；点击开启。", "General web search is off. Click to turn on.");
+    }
     trigger.disabled = webMode || !enabledForPreset || conversationIsSending(state, state.activeConversationID);
     trigger.addEventListener("click", () => {
       saveToolSettings(zoteroPrefs(), {
@@ -82019,26 +82371,36 @@ ${importedAnswer}`;
     const hasItem = state.itemID != null;
     trigger.textContent = on2 ? uiText("\u{1F4C4}\xA0\u539F\u6587", "\u{1F4C4}\xA0Full text") : uiText("\uFF0B\xA0\u539F\u6587", "+\xA0Full text");
     trigger.title = webMode ? uiText("WEB \u6A21\u5F0F\u7531\u7F51\u9875\u9644\u4EF6\u6D41\u7A0B\u63D0\u4F9B\u8BBA\u6587\u6750\u6599\uFF1B\u6B64\u5F00\u5173\u4EC5\u7528\u4E8E API \u6A21\u5F0F", "WEB mode provides paper materials through website attachments; this switch applies only to API mode") : !hasItem ? uiText("\u8BF7\u5148\u5728 Zotero \u4E2D\u9009\u62E9\u4E00\u7BC7\u6709 PDF \u7684\u8BBA\u6587", "Select a paper with a PDF in Zotero first") : on2 ? uiText("\u539F\u6587\u56FA\u5B9A\u5DF2\u5F00\u542F\uFF1APDF \u6761\u76EE\u6BCF\u8F6E\u56FA\u5B9A\u5168\u6587\uFF1BarXiv \u6E90\u6761\u76EE\u9ED8\u8BA4\u56FA\u5B9A\u7AE0\u8282\u76EE\u5F55\uFF0C\u6A21\u578B\u6309\u9700\u8BFB\u53D6\u7AE0\u8282\u6216\u5347\u7EA7\u5168\u6587\u3002\u70B9\u51FB\u5173\u95ED\u3002", "Full text is pinned: PDFs are included in every turn; arXiv sources pin the section outline by default, and the model can read sections or fetch the full text as needed. Click to turn off.") : uiText("\u70B9\u51FB\u5F00\u542F\uFF1A\u628A\u8BBA\u6587\u539F\u6587\u4E0A\u4E0B\u6587\u56FA\u5B9A\u5728\u6BCF\u8F6E\u5BF9\u8BDD\u6700\u524D\u9762\uFF1BarXiv \u6E90\u9ED8\u8BA4\u5148\u56FA\u5B9A\u7AE0\u8282\u76EE\u5F55\u4EE5\u4FBF\u7F13\u5B58\u590D\u7528\u3002", "Click to pin paper text at the start of every turn. arXiv sources pin the section outline first for cache reuse.");
+    const attachment = currentPdfAttachment(mount, state.itemID);
+    if (attachment && !webMode) {
+      const name = attachment.attachmentFilename || attachment.getField("title");
+      trigger.title = on2 ?
+        uiText("\u6BCF\u8F6E\u5E26\u5165\u5F53\u524D PDF \u539F\u6587", "Include this PDF in each turn") :
+        uiText("\u70B9\u51FB\u5F00\u542F\u5F53\u524D PDF \u539F\u6587", "Click to include this PDF");
+      if (name) trigger.title += "\n" + name;
+    }
+    trigger.setAttribute("aria-pressed", String(on2));
     trigger.disabled = webMode || !hasItem || conversationIsSending(state, state.activeConversationID);
     trigger.addEventListener("click", () => {
-      void togglePaperPinFromComposer(doc, mount, state);
+      void togglePaperPinFromComposer(doc, mount, state, attachment?.id);
     });
     wrap.append(trigger);
     return wrap;
   }
-  async function togglePaperPinFromComposer(doc, mount, state) {
-    if (state.itemID == null) return;
+  async function togglePaperPinFromComposer(doc, mount, state, attachmentID) {
+    if (state.itemID == null || currentPdfAttachment(mount, state.itemID)?.id !== attachmentID) return;
     const next = !state.paperPinned;
     if (!next) {
-      const warning = await paperPinDisableWarning(state.itemID);
-      if (!doc.defaultView?.confirm(warning)) return;
+      const warning = await paperPinDisableWarning(state.itemID, attachmentID);
+      if (states2.get(mount) !== state || currentPdfAttachment(mount, state.itemID)?.id !== attachmentID ||
+          !doc.defaultView?.confirm(warning)) return;
     }
     state.paperPinned = next;
     void setPaperPinned(state.itemID, next);
     renderPanel(mount, state);
   }
-  async function paperPinDisableWarning(itemID) {
-    const arxiv = await itemHasCachedArxivSource(itemID);
+  async function paperPinDisableWarning(itemID, attachmentID) {
+    const arxiv = attachmentID == null && await itemHasCachedArxivSource(itemID);
     if (arxiv) {
       return uiText([
         "\u5173\u95ED arXiv \u8BBA\u6587\u300C\u539F\u6587\u300D\uFF1F",
@@ -82085,15 +82447,18 @@ ${importedAnswer}`;
     return arxivId ? await hasArxivSource(arxivId) : false;
   }
   function renderModelSwitcher(doc, mount, state) {
-    const preset = selectedChatPreset(state) ?? selectedPreset(state);
+    let preset = selectedChatPreset(state) ?? selectedPreset(state);
     const models = preset?.models ?? [];
+    const chatGPT = isChatGPTPreset(preset) ? initializeChatGPT() : null;
+    const antigravity = typeof isAntigravityPreset === "function" && isAntigravityPreset(preset) ? initializeAntigravity() : null;
+    const dynamicCatalog = chatGPT || antigravity;
     const wrap = el(doc, "div", "model-switcher");
-    if (!preset || models.length === 0) {
+    if (!preset || models.length === 0 && !dynamicCatalog) {
       wrap.style.display = "none";
       return wrap;
     }
     const active = preset.model && models.includes(preset.model) ? preset.model : models[0];
-    if (models.length === 1) {
+    if (models.length === 1 && !dynamicCatalog) {
       wrap.classList.add("model-switcher-static");
       wrap.title = uiText(`\u5F53\u524D\u6A21\u578B\uFF1A${active}`, `Current model: ${active}`);
       wrap.append(el(doc, "span", "model-switcher-label", active));
@@ -82123,6 +82488,7 @@ ${importedAnswer}`;
       trigger.setAttribute("aria-expanded", "true");
       doc.addEventListener("mousedown", outsideHandler, true);
       doc.addEventListener("keydown", escapeHandler, true);
+      if (dynamicCatalog) void refreshCatalog();
     };
     const outsideHandler = (event) => {
       if (!wrap.contains(event.target)) closePopup();
@@ -82133,29 +82499,61 @@ ${importedAnswer}`;
         trigger.focus();
       }
     };
-    for (const id of models) {
-      const item = doc.createElement("button");
-      item.type = "button";
-      item.className = "model-switcher-item";
-      if (id === active) item.classList.add("model-switcher-item-active");
-      item.textContent = id;
-      item.setAttribute("role", "menuitem");
-      item.addEventListener("click", () => {
-        closePopup();
-        if (id === preset.model) return;
-        const nextPreset = withModelPreservingReasoningEffort(preset, id);
-        upsertPreset(state, nextPreset);
-        persist(state);
-        updateToolbarOption(mount, nextPreset);
-        renderPanel(mount, state);
-      });
-      popup.append(item);
+    const renderChoices = () => {
+      popup.replaceChildren();
+      for (const id of preset.models ?? []) {
+        const item = doc.createElement("button");
+        item.type = "button";
+        item.className = "model-switcher-item";
+        if (id === preset.model) item.classList.add("model-switcher-item-active");
+        item.textContent = preset.extras?.modelNames?.[id] || id;
+        item.title = id;
+        item.setAttribute("role", "menuitem");
+        item.addEventListener("click", () => {
+          closePopup();
+          if (id === preset.model) return;
+          const nextPreset = withModelPreservingReasoningEffort(preset, id);
+          upsertPreset(state, nextPreset);
+          persist(state);
+          updateToolbarOption(mount, nextPreset);
+          renderPanel(mount, state);
+        });
+        popup.append(item);
+      }
+    };
+    let refreshing = false;
+    async function refreshCatalog(automatic = false) {
+      if (refreshing) return;
+      refreshing = true;
+      renderChoices();
+      const status = el(doc, "span", "model-switcher-item", uiText("\u6B63\u5728\u5237\u65B0\u6A21\u578B\u2026", "Refreshing models\u2026"));
+      status.setAttribute("role", "status");
+      popup.append(status);
+      try {
+        const next = chatGPT
+          ? await chatGPT.refreshModelCatalog(preset.id, preset.extras.accountRef, automatic)
+          : await antigravity.refreshModelCatalog(preset.id, { automatic });
+        status.remove();
+        if (!next || states2.get(mount) !== state || !state.presets.some(item => item.id === next.id)) return;
+        upsertPreset(state, next);
+        if (!wrap.isConnected || (selectedChatPreset(state) ?? selectedPreset(state))?.id !== next.id) return;
+        preset = next;
+        trigger.textContent = next.model;
+        renderChoices();
+      } catch (error) {
+        status.textContent = uiText("\u5237\u65B0\u5931\u8D25\uFF0C\u91CD\u5F00\u83DC\u5355\u91CD\u8BD5", "Refresh failed. Reopen to retry.");
+        status.title = errorMessage(error);
+      } finally {
+        refreshing = false;
+      }
     }
+    renderChoices();
     trigger.addEventListener("click", () => {
       if (popup.style.display === "none") openPopup();
       else closePopup();
     });
     wrap.append(trigger, popup);
+    if (dynamicCatalog) void refreshCatalog(true);
     return wrap;
   }
   function renderYoloToggle(doc, mount, state) {
@@ -82246,6 +82644,7 @@ ${importedAnswer}`;
     input2.style.overflowY = input2.scrollHeight > maxHeight ? "auto" : "hidden";
   }
   async function sendMessage(mount, state, text2, options = {}) {
+    const pdfAttachmentID = currentPdfAttachment(mount, state.itemID)?.id;
     advanceReferenceRound(
       getActiveReaderForItem(mount.ownerDocument?.defaultView, state.itemID)
     );
@@ -82262,13 +82661,13 @@ ${importedAnswer}`;
       state.itemID,
       state.messages
     );
-    if (!preset.apiKey || !preset.model) {
+    if (!hasModelCredentials(preset) || !preset.model) {
       openAddonPreferences(mount.ownerDocument);
       return;
     }
     const chatCitation = options.ignoreSelection || options.fullTextHighlight || options.readingRoute ? void 0 : state.chatSelectionQuote;
     const chatSelectionQuote = chatCitation?.excerpt.trim() || "";
-    const rawSelectedText = chatSelectionQuote ? chatSelectionQuote : options.ignoreSelection || options.fullTextHighlight || options.readingRoute ? "" : await getSelectedTextForPrompt(mount, state.itemID);
+    const rawSelectedText = chatSelectionQuote ? chatSelectionQuote : options.ignoreSelection || options.fullTextHighlight || options.readingRoute ? "" : await getSelectedTextForPrompt(mount, state.itemID, pdfAttachmentID);
     const selectionPayload = chatSelectionQuote ? {
       selectedText: chatSelectionQuote,
       context: {
@@ -82280,11 +82679,11 @@ ${importedAnswer}`;
           sourceQuestionPreview: chatCitation.sourceQuestionPreview
         }
       }
-    } : options.explainSelection ? { selectedText: rawSelectedText, context: {} } : await buildSelectionPromptContext(rawSelectedText, state.itemID);
+    } : options.explainSelection ? { selectedText: rawSelectedText, context: {} } : await buildSelectionPromptContext(rawSelectedText, state.itemID, pdfAttachmentID);
     const selectedText2 = selectionPayload.selectedText;
-    const forcePinnedFullText = !chatSelectionQuote && !!selectedText2 && state.fullTextTurnMode === "force";
+    const forcePinnedFullText = !chatSelectionQuote && !!selectedText2 && isTurnFullTextForced(state, selectedText2);
     const quickPromptSettings = loadQuickPromptSettings(zoteroPrefs());
-    const selectedSnapshot = chatSelectionQuote ? null : cloneSelectionAnnotationDraft(getStoredSelectionAnnotation(state.itemID));
+    const selectedSnapshot = chatSelectionQuote ? null : cloneSelectionAnnotationDraft(getStoredSelectionAnnotation(pdfAttachmentID ?? state.itemID));
     if (selectedSnapshot && selectedText2) selectedSnapshot.text = selectedText2;
     const annotationSuggestionEnabled = !!selectedText2 && !!selectedSnapshot && (options.explainSelection || options.fromComposer === true && quickPromptSettings.selectionQuestionAnnotationEnabled);
     const selectionContext = selectedText2 ? selectionPayload.context : {};
@@ -82328,6 +82727,7 @@ ${importedAnswer}`;
     userMessage.context = {
       ...userMessage.context,
       conversationHistoryMode: chatSelectionQuote ? "none" : state.historyMode,
+      ...pdfAttachmentID != null ? { pdfAttachmentID, pdfFullTextPinned: state.paperPinned === true } : {},
       ...paperReferences.length ? { referencedItems: paperReferences.map((reference) => ({ itemID: reference.itemID, title: reference.title })) } : {}
     };
     const shouldQueue = conversationIsSending(state, state.activeConversationID) || activeConversationTaskCount(state) >= state.uiSettings.maxParallelConversations;
@@ -82420,12 +82820,12 @@ ${importedAnswer}`;
     }
     return oldest ? { conversation: oldest.conversation, userIndex: oldest.userIndex } : null;
   }
-  async function buildSelectionPromptContext(selectedText2, itemID) {
+  async function buildSelectionPromptContext(selectedText2, itemID, pdfAttachmentID) {
     if (!selectedText2 || itemID == null) {
       return { selectedText: selectedText2, context: {} };
     }
     try {
-      const pdfText = await zoteroContextSource.getFullText(itemID);
+      const pdfText = await getToolPdfText({ source: zoteroContextSource, itemID, pdfAttachmentID }, itemID);
       if (!pdfText) return { selectedText: selectedText2, context: {} };
       return {
         selectedText: selectedText2,
@@ -82723,7 +83123,7 @@ ${importedAnswer}`;
       presetWithModel,
       collapseReasoningForPreset(presetWithModel, selected.reasoningEffort) ?? selected.reasoningEffort
     ) : presetWithModel;
-    if (!preset?.apiKey || !preset.model) {
+    if (!hasModelCredentials(preset) || !preset?.model) {
       controller.state = {
         ...controller.state,
         question,
@@ -83017,6 +83417,7 @@ ${promptText("\u5FEB\u901F\u63D0\u95EE\u6A21\u5F0F\uFF1A\u8FD9\u662F\u4E34\u65F6
       const effectiveHistory = options.isolatedHistory ? [] : history;
       const contextLedger = formatContextLedger(effectiveHistory);
       const forcePinnedFullText = userMessage.context?.pinnedFullTextForced === true;
+      const pdfAttachmentID = userMessage.context?.pdfAttachmentID;
       if (userMessage.context?.selectedText) {
         const hasNearbyContext = !!userMessage.context.retrievedPassages?.length;
         userMessage.context = {
@@ -83046,7 +83447,7 @@ ${promptText("\u5FEB\u901F\u63D0\u95EE\u6A21\u5F0F\uFF1A\u8FD9\u662F\u4E34\u65F6
       }
       setPreparationStage("\u6B63\u5728\u68C0\u67E5\u672C\u5730 LaTeX \u7F13\u5B58\uFF0C\u4E0D\u7B49\u5F85\u4E0B\u8F7D");
       const arxivId = resolveArxivIdForItemID(state.itemID);
-      const arxivSourceUsed = !!(arxivId && await abortable(readArxivMainText(arxivId), controller.signal));
+      const arxivSourceUsed = pdfAttachmentID == null && !!(arxivId && await abortable(readArxivMainText(arxivId), controller.signal));
       if (arxivSourceUsed && forcePinnedFullText && state.itemID != null) {
         await abortable(freezeFullText(state.itemID, ""), controller.signal);
       }
@@ -83063,6 +83464,8 @@ ${promptText("\u5FEB\u901F\u63D0\u95EE\u6A21\u5F0F\uFF1A\u8FD9\u662F\u4E34\u65F6
           contextPolicy,
           {
             force: forcePinnedFullText,
+            pdfAttachmentID,
+            pinned: userMessage.context?.pdfFullTextPinned,
             suppressPinned: !!userMessage.context?.selectedText && !forcePinnedFullText
           }
         ),
@@ -83117,6 +83520,7 @@ ${promptText("\u5FEB\u901F\u63D0\u95EE\u6A21\u5F0F\uFF1A\u8FD9\u662F\u4E34\u65F6
       toolSession = createZoteroAgentToolSession({
         source: zoteroContextSource,
         itemID: state.itemID,
+        pdfAttachmentID,
         referencedItems: userMessage.context?.referencedItems,
         policy: contextPolicy,
         previousMessages: effectiveHistory,
@@ -83124,7 +83528,12 @@ ${promptText("\u5FEB\u901F\u63D0\u95EE\u6A21\u5F0F\uFF1A\u8FD9\u662F\u4E34\u65F6
         fullTextHighlight: options.fullTextHighlight,
         annotationColorGuide: loadToolSettings(zoteroPrefs()).annotationColorGuide,
         debugFullTextSaver: state.copyDebugContext ? (text2, meta) => saveDebugFrontBlockForState(state, text2, meta.source) : void 0,
-        getActiveReader: () => getReaderForCurrentSelection(hostWindowForMount(mount), state.itemID),
+        getActiveReader: () => {
+          const win = hostWindowForMount(mount);
+          if (pdfAttachmentID == null) return getReaderForCurrentSelection(win, state.itemID);
+          const reader = getReaderForAttachmentOrItem(win, state.itemID, pdfAttachmentID);
+          return readerHasAttachmentID(reader, pdfAttachmentID) ? reader : null;
+        },
         // Curry the live document and itemID so the model writes to whatever
         // is selected at call time (not at session-creation time). Refresh
         // the visible note panel after the write so the user sees the
@@ -83151,7 +83560,7 @@ ${promptText("\u5FEB\u901F\u63D0\u95EE\u6A21\u5F0F\uFF1A\u8FD9\u662F\u4E34\u65F6
             if (sb?.overviewActive) void showOverviewWindow(sb);
           })();
         },
-        appendToChildNote: async (content) => {
+        appendToChildNote: async (content, boundItemID) => {
           const noteScroll = captureVisibleNoteScrollForDocument(
             mount.ownerDocument
           );
@@ -83162,7 +83571,7 @@ ${promptText("\u5FEB\u901F\u63D0\u95EE\u6A21\u5F0F\uFF1A\u8FD9\u662F\u4E34\u65F6
           );
           const result = await appendAssistantContentToItemNote(
             mount.ownerDocument,
-            state.itemID,
+            boundItemID,
             content
           );
           refreshVisibleNoteWindow(
@@ -83579,8 +83988,17 @@ ${promptText("\u5FEB\u901F\u63D0\u95EE\u6A21\u5F0F\uFF1A\u8FD9\u662F\u4E34\u65F6
   }
   async function resolvePinnedFullText(itemID, source, policy, options = {}) {
     if (itemID == null) return void 0;
+    const pinned = options.force || (options.pinned ?? await isPaperPinned(itemID));
+    if (!pinned) return void 0;
+    if (options.pdfAttachmentID != null) {
+      if (!options.force && options.suppressPinned) return void 0;
+      const text2 = await readCurrentPdfText(source, itemID, options.pdfAttachmentID);
+      if (!text2) {
+        throw new Error(uiText("\u65E0\u6CD5\u8BFB\u53D6\u5F53\u524D PDF \u7684\u6587\u5B57\u5C42\u3002\u8BF7\u5148\u89E3\u6790\u6216 OCR\uFF0C\u6216\u5173\u95ED\u300C\u539F\u6587\u300D\u540E\u53D1\u9001\u3002", "No readable text is available for the current PDF. Parse or OCR it first, or turn off Full text before sending."));
+      }
+      return truncateByTokenBudget(text2, policy.fullPdfTokenBudget);
+    }
     if (!options.force) {
-      if (!await isPaperPinned(itemID)) return void 0;
       const tocBlock = await buildArxivTocFrontBlock(itemID);
       if (tocBlock) return tocBlock;
       if (options.suppressPinned) return void 0;
@@ -83824,14 +84242,18 @@ ${guide}`;
     }
     return false;
   }
-  async function getSelectedTextForPrompt(mount, itemID) {
-    const translationSidebar = fullTranslationSidebarForMount(mount);
-    if (translationSidebar) {
-      return refreshFullTranslationSelection(translationSidebar, itemID, false);
-    }
+  async function getSelectedTextForPrompt(mount, itemID, attachmentID) {
     const win = hostWindowForMount(mount);
     const reader = getActiveReader(win);
-    const ids = readerItemIDs(reader, itemID);
+    if (attachmentID != null && readerAttachmentID(reader) !== attachmentID) return "";
+    const translationSidebar = fullTranslationSidebarForMount(mount);
+    if (translationSidebar) {
+      const session = fullTranslationSessions.get(translationSidebar);
+      if (attachmentID == null || session && isCurrentFullTranslation(translationSidebar, session.document.arxivId)) {
+        return refreshFullTranslationSelection(translationSidebar, itemID, false);
+      }
+    }
+    const ids = attachmentID == null ? readerItemIDs(reader, itemID) : [attachmentID];
     const draft = firstUsableStoredSelectionAnnotation(ids);
     const picking = isMaterialPicking();
     const rangeText = picking ? "" : getActiveReaderSelectionRangeText(reader);
@@ -84032,7 +84454,10 @@ ${guide}`;
     sidebar.selectionMonitorID = win.setInterval(() => {
       const itemID = safeSelectedItemID(win);
       const panelState = states2.get(sidebar.mount);
-      if (panelState && panelState.itemID !== itemID && !panelState.sending) {
+      const readerChanged = sidebar.readerTabID !== win.Zotero_Tabs?.selectedID ||
+        sidebar.readerAttachmentID !== readerAttachmentID(getActiveReader(win));
+      if (readerChanged) pruneClosedReaders();
+      if (readerChanged || panelState && panelState.itemID !== itemID && !panelState.sending) {
         renderWindowSidebar(win);
       }
       const before = getStoredSelectedText(itemID);
@@ -84109,7 +84534,7 @@ ${guide}`;
     const ids = readerItemIDs(reader, fallbackItemID);
     const attachmentID = readerAttachmentID(reader);
     if (attachmentID != null) {
-      readerByAttachmentID.set(attachmentID, reader);
+      trackReaderForAttachment(attachmentID, reader);
     }
     const snapshot = annotation ? detachAnnotationSnapshot(annotation) : null;
     for (const id of ids) {
@@ -84418,6 +84843,12 @@ ${guide}`;
     if (message.role === "assistant" && message.content.trim()) {
       const saveNote = buttonEl(doc, uiText("\u5199\u5165\u7B14\u8BB0", "Write to note"));
       saveNote.title = betterNotesInsertAvailable() ? uiText("\u7528 Better Notes \u5199\u5165\u5F53\u524D\u6761\u76EE\u7684\u5B50\u7B14\u8BB0", "Write to this item's child note with Better Notes") : uiText("\u5199\u5165\u5F53\u524D\u6761\u76EE\u7684 Zotero \u5B50\u7B14\u8BB0", "Write to this item's Zotero child note");
+      saveNote.classList.add("zai-write-note");
+      const target = getMultiNotes().selected(doc, state.itemID);
+      const targetName = target ? noteTitle(target) : uiText("AI 笔记", "AI note");
+      saveNote.textContent = uiText("写入笔记：", "Write to note: ") + targetName;
+      saveNote.title = uiText("追加到：", "Append to: ") + targetName;
+      saveNote.dataset.targetNoteID = target ? String(target.id) : "";
       saveNote.disabled = state.itemID == null || conversationIsSending(state, state.activeConversationID) && conversationRuntime(state, state.activeConversationID).activeAssistantIndex === index;
       saveNote.addEventListener("click", () => {
         void writeAssistantMessageToNote(
@@ -84678,7 +85109,7 @@ ${guide}`;
     button2.disabled = true;
     let opened = false;
     try {
-      const { note, created } = await resolveTargetNote(itemID);
+      const { note, created } = await resolveOpenPanelNote(itemID);
       await showNoteWindow(doc, note);
       opened = true;
       button2.textContent = created ? "\u5DF2\u65B0\u5EFA\u5E76\u6253\u5F00" : "\u5DF2\u6253\u5F00";
@@ -84700,10 +85131,13 @@ ${guide}`;
   async function showNoteWindow(doc, note) {
     const sidebar = findSidebarStateByDocument(doc);
     if (!sidebar) throw new Error("\u65E0\u6CD5\u627E\u5230 AI \u4FA7\u680F");
+    await saveVisibleNoteBeforeSwitch(sidebar);
     sidebar.noteItemID = note.id;
     setNoteColumnVisible(sidebar, true);
     try {
       renderNoteWindow(sidebar, note);
+      getMultiNotes().remember(note);
+      getMultiNotes().refresh(sidebar);
       updateOpenNoteButton(sidebar);
     } catch (err2) {
       sidebar.noteItemID = void 0;
@@ -84789,7 +85223,7 @@ ${guide}`;
   async function removePriorReadingSummary(itemID, doc) {
     if (itemID == null) return;
     try {
-      const { note } = await resolveTargetNote(itemID);
+      const note = getMultiNotes().selected(doc, itemID) || (await resolveTargetNote(itemID)).note;
       const current = note.getNote?.() || "";
       const stripped = stripSummarySectionHTML(current, doc);
       if (stripped !== current) {
@@ -85073,10 +85507,12 @@ ${guide}`;
     sidebar.noteMount.dataset.noteView = opts.view;
     const head = doc.createElementNS(XHTML_NS2, "div");
     head.className = "zai-note-window-head";
+    const row1 = doc.createElementNS(XHTML_NS2, "div");
+    row1.className = "zai-note-head-row1";
     const seg = buildNoteSeg(doc, sidebar, opts.view);
     const spacer = doc.createElementNS(XHTML_NS2, "span");
     spacer.className = "zai-note-head-spacer";
-    head.append(seg, spacer);
+    row1.append(seg, spacer);
     if (opts.action) {
       const action = opts.action;
       const act = buttonEl(doc, action.label);
@@ -85084,25 +85520,25 @@ ${guide}`;
       act.title = action.title;
       if (action.disabled) act.disabled = true;
       act.addEventListener("click", () => action.onClick(act));
-      head.append(act);
+      row1.append(act);
     }
     let status = null;
     if (opts.editable) {
       status = doc.createElementNS(XHTML_NS2, "span");
       status.className = "zai-note-window-status";
       status.textContent = uiText("\u81EA\u52A8\u4FDD\u5B58", "Autosave");
-      head.append(status);
+      row1.append(status);
     }
     const menuItems = [];
     if (opts.view === "normal")
       menuItems.push(buildSummaryMenuItem(doc, sidebar));
     menuItems.push(buildTabPdfExportMenuItem(doc, sidebar));
     if (opts.menuExtra) menuItems.push(...opts.menuExtra);
-    if (menuItems.length) head.append(buildNoteMenu(doc, menuItems));
+    if (menuItems.length) row1.append(buildNoteMenu(doc, menuItems));
     const close2 = buttonEl(doc, "\u2715");
     close2.className = "zai-note-icobtn";
     close2.title = uiText("\u5173\u95ED", "Close");
-    head.append(close2);
+    row1.append(close2);
     let save = null;
     if (opts.editable) {
       save = buttonEl(doc, "\u4FDD\u5B58");
@@ -85110,8 +85546,10 @@ ${guide}`;
       save.hidden = true;
       save.disabled = true;
       save.title = "\u6CA1\u6709\u672A\u4FDD\u5B58\u4FEE\u6539";
-      head.append(save);
+      row1.append(save);
     }
+    head.append(row1);
+    getMultiNotes().decorate(head, sidebar);
     return { head, status, save, close: close2 };
   }
   async function summarizeReadingFromNoteSwitcher(sidebar, button2) {
@@ -85171,7 +85609,7 @@ ${result.text}`;
     button2.disabled = true;
     try {
       await saveVisibleNoteBeforeSwitch(sidebar);
-      const note = kind === "normal" ? (await resolveTargetNote(itemID)).note : await findReadingRouteNote(itemID);
+      const note = kind === "normal" ? (await resolveOpenPanelNote(itemID)).note : await findReadingRouteNote(itemID);
       if (!note && kind === "readingRoute") {
         button2.textContent = "\u751F\u6210\u8DEF\u7EBF";
         button2.title = "\u8FD8\u6CA1\u6709\u9605\u8BFB\u8DEF\u7EBF\uFF1B\u70B9\u51FB\u540E\u751F\u6210\u5E76\u6253\u5F00\u4E13\u7528\u9605\u8BFB\u8DEF\u7EBF\u7B14\u8BB0";
@@ -85241,6 +85679,8 @@ ${result.text}`;
       }
     } catch (err2) {
       debugZai("route-view:open-failed", { error: errorMessage(err2) });
+      getMultiNotes().reportError(sidebar, err2);
+      return;
     }
     renderEmptyNoteView(sidebar);
   }
@@ -85742,6 +86182,8 @@ ${result.text}`;
     if (sidebar.overviewActive) await showOverviewWindow(sidebar);
   }
   async function showOverviewWindow(sidebar) {
+    try { await saveVisibleNoteBeforeSwitch(sidebar); }
+    catch (error) { getMultiNotes().reportError(sidebar, error); return; }
     const doc = sidebar.noteMount.ownerDocument;
     sidebar.noteEditorCleanup?.();
     sidebar.noteEditorCleanup = void 0;
@@ -85942,101 +86384,91 @@ ${result.text}`;
       if (arxivId) void cachedArxivSections(arxivId).catch(() => void 0);
     }
   }
-  async function showFullTranslation(sidebar) {
-    const panelState = states2.get(sidebar.mount);
-    const itemID = panelState?.itemID ?? null;
-    const arxivId = resolveArxivIdForItemID(itemID);
-    const pdfId = translationPdfDocumentId(itemID);
-    const tabID = activeReaderTabID(sidebar);
-    if (!arxivId && !pdfId || !tabID) {
+  async function showFullTranslation(sidebar, source, parseIfNeeded = true) {
+    const win = hostWindowForSidebar(sidebar);
+    const reader = getActiveReader(win);
+    const attachmentID = readerAttachmentID(reader);
+    const attachment = getItem(attachmentID);
+    const tabID = win?.Zotero_Tabs?.selectedID;
+    if (!tabID || !isPdf(attachment)) {
       closeFullTranslation(sidebar);
       return;
     }
-    const request = Symbol(arxivId ?? pdfId ?? "full-translation");
+    const pdfId = pdfTranslationDocumentId(mineruAttachmentKey(attachment));
+    const arxivId = source === "latex" ? resolveArxivIdForItemID(readerConversationItemID(reader)) : null;
+    const request = { tabID, attachmentID, documentId: arxivId ?? pdfId };
     fullTranslationRequests.set(sidebar, request);
-    await saveVisibleNoteBeforeSwitch(sidebar);
-    if (fullTranslationRequests.get(sidebar) !== request) return;
+    try {
+      await saveVisibleNoteBeforeSwitch(sidebar);
+    } catch (error) {
+      if (isFullTranslationReaderCurrent(sidebar, request)) getMultiNotes().reportError(sidebar, error);
+      return;
+    }
+    if (!isFullTranslationReaderCurrent(sidebar, request)) return;
     if (!sidebar.fullTranslationActive) {
       fullTranslationNoteVisibility.set(sidebar, noteColumnIsVisible(sidebar));
       fullTranslationModelSettingsOpen.set(sidebar, false);
     }
     sidebar.fullTranslationActive = true;
     setNoteColumnVisible(sidebar, false);
-    if (!ensureFullTranslationHost(sidebar, tabID)) {
+    if (!ensureFullTranslationHost(sidebar)) {
       closeFullTranslation(sidebar);
       return;
     }
     const previous = fullTranslationSessions.get(sidebar);
-    const previousId = previous?.document.arxivId;
-    if (previousId && (previousId === arxivId || previousId === pdfId)) {
-      renderFullTranslationPanel(sidebar);
-      await loadFullTranslationAssets(sidebar, previous, request);
-      return;
-    }
-    if (previous && previousId !== arxivId && previousId !== pdfId) {
+    if (previous && previous.document.arxivId !== request.documentId) {
       sidebar.fullTranslationAbort?.abort();
       sidebar.fullTranslationAbort = void 0;
-      fullTranslationSessions.delete(sidebar);
     }
     try {
-      let session = null;
-      if (arxivId) {
+      let session = previous?.document.arxivId === arxivId ? previous : null;
+      if (arxivId && !session) {
         renderFullTranslationNotice(sidebar, uiText("\u6B63\u5728\u8BFB\u53D6 LaTeX \u5168\u6587\u2026", "Reading the full LaTeX text\u2026"));
         session = await loadFullTranslationSession(arxivId);
+        if (!isFullTranslationReaderCurrent(sidebar, request)) return;
       }
       if (!session) {
-        session = await loadMineruTranslationForItem(sidebar, itemID, request);
+        request.documentId = pdfId;
+        renderFullTranslationNotice(sidebar, uiText("\u6B63\u5728\u6253\u5F00\u5F53\u524D PDF\u2026", "Opening the current PDF\u2026"));
+        const pdf = await resolveItemPdfForMineru(attachmentID);
+        if (!isFullTranslationReaderCurrent(sidebar, request)) return;
+        if (pdf?.attachmentID !== attachmentID) {
+          throw new Error(uiText("\u627E\u4E0D\u5230\u5F53\u524D PDF \u9644\u4EF6", "The current PDF attachment is unavailable"));
+        }
+        if (parseIfNeeded) {
+          const result = await ensureMineruParse(pdf);
+          if (!isFullTranslationReaderCurrent(sidebar, request)) return;
+          if (result.status !== "ready") {
+            throw new Error(result.message || uiText("\u8BF7\u5148\u914D\u7F6E MinerU Token", "Configure the MinerU token first"));
+          }
+        }
+        session = await loadMineruFullTranslationSession(pdf, previous);
       }
-      if (!session) return;
-      const documentId = session.document.arxivId;
-      if (!isCurrentFullTranslation(sidebar, documentId, request)) return;
+      if (!isCurrentFullTranslation(sidebar, session.document.arxivId, request)) return;
+      if (previous && previous !== session) {
+        sidebar.fullTranslationAbort?.abort();
+        sidebar.fullTranslationAbort = void 0;
+        const host = fullTranslationHosts.get(sidebar);
+        pdfSourcePreviews.get(host.root)?.dispose();
+        pdfSourcePreviews.delete(host.root);
+      }
       fullTranslationSessions.set(sidebar, session);
       renderFullTranslationPanel(sidebar);
       await loadFullTranslationAssets(sidebar, session, request);
     } catch (error) {
-      const documentId = fullTranslationSessions.get(sidebar)?.document.arxivId ?? arxivId ?? pdfId ?? "";
-      if (!isCurrentFullTranslation(sidebar, documentId, request)) return;
-      renderFullTranslationNotice(sidebar, errorMessage(error), true);
+      if (isFullTranslationReaderCurrent(sidebar, request)) {
+        renderFullTranslationNotice(sidebar, errorMessage(error), true);
+      }
     }
   }
-  async function loadMineruTranslationForItem(sidebar, itemID, _request) {
-    if (itemID == null) {
-      renderFullTranslationNotice(sidebar, uiText("\u8BF7\u5148\u9009\u62E9\u4E00\u7BC7\u5E26 PDF \u7684\u6587\u732E\u3002", "Select a paper with a PDF first."), true);
-      return null;
-    }
-    const pdf = await resolveItemPdfForMineru(itemID);
-    if (!pdf) {
-      renderFullTranslationNotice(
-        sidebar,
-        uiText("\u5F53\u524D\u6761\u76EE\u6CA1\u6709\u53EF\u7528\u7684 PDF \u9644\u4EF6\u3002", "This item has no available PDF attachment."),
-        true
-      );
-      return null;
-    }
-    renderFullTranslationNotice(sidebar, uiText("\u6B63\u5728\u6253\u5F00\u5DF2\u89E3\u6790\u7684 PDF\u2026", "Opening the parsed PDF\u2026"));
-    return loadMineruFullTranslationSession({
-      itemKey: pdf.itemKey,
-      pdfPath: pdf.path
-    });
-  }
-  function translationPdfDocumentId(itemID) {
-    if (itemID == null) return null;
-    try {
-      const item = Zotero.Items.get(itemID);
-      if (!item) return null;
-      const root = typeof item.parentID === "number" ? Zotero.Items.get(item.parentID) || item : item;
-      const key = root.key || item.key;
-      return typeof key === "string" && key ? pdfTranslationDocumentId(key) : null;
-    } catch {
-      return null;
-    }
-  }
-  function activeReaderTabID(sidebar) {
+  function isFullTranslationReaderCurrent(sidebar, request) {
+    if (!request || fullTranslationRequests.get(sidebar) !== request) return false;
     const win = hostWindowForSidebar(sidebar);
-    const tabID = win?.Zotero_Tabs?.selectedID;
-    return typeof tabID === "string" && getActiveReader(win) ? tabID : null;
+    return win?.Zotero_Tabs?.selectedID === request.tabID &&
+      readerAttachmentID(getActiveReader(win)) === request.attachmentID;
   }
-  function ensureFullTranslationHost(sidebar, tabID = activeReaderTabID(sidebar)) {
+  function ensureFullTranslationHost(sidebar) {
+    const tabID = fullTranslationRequests.get(sidebar)?.tabID;
     if (!tabID) return null;
     const previous = fullTranslationHosts.get(sidebar);
     if (previous?.container.id === tabID && previous.root.isConnected) {
@@ -86045,6 +86477,7 @@ ${result.text}`;
     }
     if (previous) {
       pdfSourcePreviews.get(previous.root)?.dispose();
+      pdfSourcePreviews.delete(previous.root);
       unmountFullTranslationHost(previous);
     }
     const hostWindow = hostWindowForSidebar(sidebar);
@@ -86083,7 +86516,8 @@ ${result.text}`;
           if (host?.root.isConnected) {
             updateFullTranslationAssetPreview(host.root, path4, preview);
           }
-        }
+        },
+        session.mineruCacheKey
       );
     } catch (error) {
       debugZai("full-translation:assets-failed", {
@@ -86099,7 +86533,7 @@ ${result.text}`;
   function renderFullTranslationPanel(sidebar) {
     if (!sidebar.fullTranslationActive) return;
     const session = fullTranslationSessions.get(sidebar);
-    if (!session) return;
+    if (!session || !isCurrentFullTranslation(sidebar, session.document.arxivId)) return;
     const host = ensureFullTranslationHost(sidebar);
     if (!host) return;
     const doc = host.root.ownerDocument;
@@ -86121,15 +86555,7 @@ ${result.text}`;
     if (session.document.arxivId.startsWith("pdf:")) {
       let preview = pdfSourcePreviews.get(host.root);
       if (!preview) {
-        const itemID = panelState?.itemID;
-        const documentId = session.document.arxivId;
-        preview = createPdfSourcePreview(doc, async () => {
-          const pdf = itemID == null ? null : await resolveItemPdfForMineru(itemID);
-          if (!pdf || pdfTranslationDocumentId(pdf.itemKey) !== documentId) {
-            throw new Error(uiText("\u627E\u4E0D\u5230\u5F53\u524D\u8BBA\u6587\u7684\u539F\u59CB PDF \u9644\u4EF6", "The original PDF attachment for this paper could not be found"));
-          }
-          return pdf.path;
-        });
+        preview = createPdfSourcePreview(doc, async () => session.pdfPath);
         pdfSourcePreviews.set(host.root, preview);
       }
       pdfSource = {
@@ -86333,7 +86759,7 @@ ${result.text}`;
   }
   async function startFullTranslation(sidebar, prepared, targetBlockId) {
     const session = fullTranslationSessions.get(sidebar);
-    if (!session || sidebar.fullTranslationAbort || session.preparing) return;
+    if (!session || sidebar.fullTranslationAbort || session.preparing || !isCurrentFullTranslation(sidebar, session.document.arxivId)) return;
     const controller = prepared?.controller ?? new AbortController();
     sidebar.fullTranslationAbort = controller;
     session.runError = void 0;
@@ -86398,11 +86824,9 @@ ${result.text}`;
     if (hadNoteSnapshot) setNoteColumnVisible(sidebar, restoreNote);
     updateOpenNoteButton(sidebar);
   }
-  function isCurrentFullTranslation(sidebar, documentId, request) {
-    const itemID = states2.get(sidebar.mount)?.itemID ?? null;
-    const arxivId = resolveArxivIdForItemID(itemID);
-    const pdfId = translationPdfDocumentId(itemID);
-    return sidebar.fullTranslationActive === true && (request == null || fullTranslationRequests.get(sidebar) === request) && (documentId === arxivId || documentId === pdfId);
+  function isCurrentFullTranslation(sidebar, documentId, request = fullTranslationRequests.get(sidebar)) {
+    return sidebar.fullTranslationActive === true && isFullTranslationReaderCurrent(sidebar, request) &&
+      documentId === request.documentId;
   }
   function noteColumnIsVisible(sidebar) {
     const column = sidebar.noteColumn;
@@ -86449,7 +86873,7 @@ ${result.text}`;
     if (!isZoteroNote(note)) return;
     const zoteroEditor = findActiveNoteEditor(sidebar);
     if (zoteroEditor) {
-      zoteroEditor.saveSync?.();
+      await getMultiNotes().flushEditor(zoteroEditor);
       return;
     }
     const editor = sidebar.noteMount.querySelector(
@@ -86487,13 +86911,13 @@ ${result.text}`;
     hideZoteroNoteEditorLinks(editor);
     installZoteroNoteRestoreHooks(sidebar, editor, status, saveButton);
     win?.setTimeout(() => {
-      editor.item = note;
+      if (editor.isConnected) editor.item = note;
     }, 0);
     const saveNow = () => {
       saveZoteroNoteEditor(editor, status, saveButton);
     };
     const closeNow = () => {
-      closeZoteroNoteWindow(sidebar, editor, closeButton);
+      void closeZoteroNoteWindow(sidebar, editor, closeButton);
     };
     const stopBubble = (event) => {
       event.stopPropagation();
@@ -86520,6 +86944,7 @@ ${result.text}`;
       hideZoteroNoteEditorLinks(editor);
       const instance = editor.getCurrentInstance?.();
       if (instance?._iframeWindow) {
+        getMultiNotes().observeEditor(editor);
         editor.mode = "edit";
         installZoteroNoteEditorKeySave(editor, status, saveButton);
         ensureZoteroNoteEditorKatexCSS(editor);
@@ -86866,33 +87291,13 @@ ${result.text}`;
     };
     editor._zaiPdfJumpWindow = iframeWindow;
   }
-  function closeZoteroNoteWindow(sidebar, editor, closeButton) {
-    try {
-      closeButton.disabled = true;
-      editor.saveSync?.();
-      sidebar.noteItemID = void 0;
-      sidebar.noteEditorCleanup?.();
-      sidebar.noteEditorCleanup = void 0;
-      sidebar.noteMount.replaceChildren();
-      setNoteColumnVisible(sidebar, false);
-      updateOpenNoteButton(sidebar);
-    } finally {
-      closeButton.disabled = false;
-    }
+  async function closeZoteroNoteWindow(sidebar, editor, closeButton) {
+    try { await getMultiNotes().close(sidebar); }
+    catch (error) { getMultiNotes().reportError(sidebar, error); }
   }
   async function closeNoteWindow(sidebar, note, editor, status, saveButton, closeButton) {
-    try {
-      closeButton.disabled = true;
-      await autosaveNoteNow(sidebar, note, editor, status, saveButton);
-      sidebar.noteItemID = void 0;
-      sidebar.noteEditorCleanup?.();
-      sidebar.noteEditorCleanup = void 0;
-      sidebar.noteMount.replaceChildren();
-      setNoteColumnVisible(sidebar, false);
-      updateOpenNoteButton(sidebar);
-    } finally {
-      closeButton.disabled = false;
-    }
+    try { await getMultiNotes().close(sidebar); }
+    catch (error) { getMultiNotes().reportError(sidebar, error); }
   }
   function findSidebarStateByDocument(doc) {
     for (const win of mountedWindows) {
@@ -86932,22 +87337,7 @@ ${result.text}`;
   }
   function closeCurrentNoteWindow(mount) {
     const sidebar = findSidebarStateByMount(mount);
-    if (!sidebar) return;
-    sidebar.overviewActive = false;
-    const editor = findActiveNoteEditor(sidebar);
-    const closeBtn = sidebar.noteMount.querySelector(
-      ".zai-note-window-button:last-of-type"
-    );
-    if (editor && closeBtn) {
-      closeZoteroNoteWindow(sidebar, editor, closeBtn);
-    } else {
-      sidebar.noteItemID = void 0;
-      sidebar.noteEditorCleanup?.();
-      sidebar.noteEditorCleanup = void 0;
-      sidebar.noteMount.replaceChildren();
-      setNoteColumnVisible(sidebar, false);
-      updateOpenNoteButton(sidebar);
-    }
+    if (sidebar) void getMultiNotes().close(sidebar).catch(error => getMultiNotes().reportError(sidebar, error));
   }
   function setNoteColumnVisible(state, visible) {
     hostWindowForSidebar(state)?.requestAnimationFrame?.(
@@ -87058,6 +87448,7 @@ ${result.text}`;
     const chatScroll = lockMessagesScroll(mount);
     const originalText = button2.textContent || uiText("\u5199\u5165\u7B14\u8BB0", "Write to note");
     const originalTitle = button2.title;
+    button2.dataset.writing = "true";
     button2.textContent = uiText("\u5199\u5165\u4E2D...", "Writing\u2026");
     button2.disabled = true;
     try {
@@ -87074,7 +87465,8 @@ ${result.text}`;
         pdfSelection
       );
       button2.textContent = result.usedBetterNotes ? uiText("\u5DF2\u5199\u5165 BN", "Written with BN") : result.created ? uiText("\u5DF2\u65B0\u5EFA\u7B14\u8BB0", "Note created") : uiText("\u5DF2\u5199\u5165", "Written");
-      button2.title = uiText(`\u76EE\u6807\u7B14\u8BB0 #${result.noteID}`, `Target note #${result.noteID}`);
+      button2.title = uiText("已写入：", "Written to: ") + result.noteTitle;
+      button2.textContent = uiText("已写入：", "Written to: ") + result.noteTitle;
       lockMessagesScroll(mount, chatScroll);
       refreshVisibleNoteWindow(doc, result.noteID, noteScroll);
       scheduleMessagesScrollRestore(mount, chatScroll);
@@ -87088,25 +87480,15 @@ ${result.text}`;
         button2.textContent = originalText;
         button2.title = originalTitle;
         button2.disabled = false;
+        delete button2.dataset.writing;
+        const sidebar = findSidebarStateByDocument(doc);
+        if (sidebar) getMultiNotes().updateTargets(sidebar);
       }, 1400);
     }
   }
   async function appendAssistantContentToItemNote(doc, itemID, content, pdfSelection = null) {
-    if (itemID == null) throw new Error(uiText("\u672A\u9009\u62E9 Zotero \u6761\u76EE", "No Zotero item is selected"));
-    const target = await resolveTargetNote(itemID);
-    const html = await assistantContentToNoteHTML(
-      doc,
-      itemID,
-      content,
-      pdfSelection,
-      { parentNoteID: target.note.id }
-    );
-    const usedBetterNotes = await insertHTMLIntoNote(target.note, html);
-    return {
-      noteID: target.note.id,
-      created: target.created,
-      usedBetterNotes
-    };
+    if (itemID == null) throw new Error(uiText("未选择 Zotero 条目", "No Zotero item is selected"));
+    return getMultiNotes().write(doc, itemID, content, pdfSelection);
   }
   function renderAnnotationSuggestion(doc, mount, state, index, draft) {
     const box = el(doc, "div", "annotation-suggestion");
@@ -87607,51 +87989,64 @@ ${result.text}`;
     }
     root.append(box);
   }
-  function fitDockedWorkspaceToWindow(entry, sidebar) {
-    const { mainWindow } = entry;
-    const desiredDockWidth = entry.dockedColumnWidth;
-    const noteVisible = isNoteColumnVisible(sidebar);
-    const desiredNoteWidth = noteVisible ? entry.dockedNoteColumnWidth : 0;
+  function computeDockedWorkspaceWidths(mainWindowWidth, desiredAiWidth, desiredNoteWidth, noteVisible) {
+    const clampedDesiredAi = clampWidth(desiredAiWidth, MIN_AI_COLUMN_WIDTH, MAX_AI_COLUMN_WIDTH);
+    const clampedDesiredNote = noteVisible ? clampWidth(desiredNoteWidth, MIN_NOTE_COLUMN_WIDTH, MAX_NOTE_COLUMN_WIDTH) : 0;
     const splitterWidth = DOCKED_AI_SPLITTER_WIDTH + (noteVisible ? DOCKED_NOTE_SPLITTER_WIDTH : 0);
     const minimumWorkspaceWidth = MIN_AI_COLUMN_WIDTH + (noteVisible ? MIN_NOTE_COLUMN_WIDTH : 0);
-    const desiredWorkspaceWidth = desiredDockWidth + desiredNoteWidth;
+    const desiredWorkspaceWidth = clampedDesiredAi + clampedDesiredNote;
     const availableWorkspaceWidth = Math.max(
       minimumWorkspaceWidth,
       Math.min(
         desiredWorkspaceWidth,
-        mainWindow.innerWidth - MIN_ZOTERO_DOCKED_CONTENT_WIDTH - splitterWidth
+        mainWindowWidth - MIN_ZOTERO_DOCKED_CONTENT_WIDTH - splitterWidth
       )
     );
-    const dockedWidth = Math.min(
-      desiredDockWidth,
+    const aiWidth = Math.min(
+      clampedDesiredAi,
       Math.max(
         MIN_AI_COLUMN_WIDTH,
         availableWorkspaceWidth - (noteVisible ? MIN_NOTE_COLUMN_WIDTH : 0)
       )
     );
-    const dockedNoteWidth = noteVisible ? Math.min(
-      desiredNoteWidth,
-      Math.max(MIN_NOTE_COLUMN_WIDTH, availableWorkspaceWidth - dockedWidth)
+    const noteWidth = noteVisible ? Math.min(
+      clampedDesiredNote,
+      Math.max(MIN_NOTE_COLUMN_WIDTH, availableWorkspaceWidth - aiWidth)
     ) : 0;
-    setDockedColumnWidth(entry, sidebar, dockedWidth, false);
-    if (noteVisible) {
-      setDockedNoteColumnWidth(entry, sidebar, dockedNoteWidth, false);
+    const totalWidth = aiWidth + DOCKED_AI_SPLITTER_WIDTH + noteWidth + (noteVisible ? DOCKED_NOTE_SPLITTER_WIDTH : 0);
+    return { aiWidth, noteWidth, totalWidth, noteVisible };
+  }
+  function applyDockedWorkspaceWidths(entry, sidebar, widths) {
+    const root = entry.mainWindow.document.documentElement;
+    setAiColumnWidth(sidebar, widths.aiWidth);
+    if (widths.noteVisible) {
+      setColumnWidth(sidebar.noteColumn, widths.noteWidth);
     }
+    if (!root) return;
+    root.classList.toggle("zai-docked-note-visible", widths.noteVisible);
+    root.style.setProperty("--zai-docked-width", `${widths.aiWidth}px`);
+    root.style.setProperty("--zai-docked-note-width", `${widths.noteWidth}px`);
+    root.style.setProperty("--zai-docked-total-width", `${widths.totalWidth}px`);
+  }
+  function fitDockedWorkspaceToWindow(entry, sidebar) {
+    const noteVisible = isNoteColumnVisible(sidebar);
+    const widths = computeDockedWorkspaceWidths(
+      entry.mainWindow.innerWidth,
+      entry.dockedColumnWidth,
+      entry.dockedNoteColumnWidth,
+      noteVisible
+    );
+    applyDockedWorkspaceWidths(entry, sidebar, widths);
+    return widths;
   }
   function setDockedColumnWidth(entry, sidebar, width, remember = true) {
-    const clamped = Math.max(
-      MIN_AI_COLUMN_WIDTH,
-      Math.min(MAX_AI_COLUMN_WIDTH, Math.round(width))
-    );
+    const clamped = clampWidth(width, MIN_AI_COLUMN_WIDTH, MAX_AI_COLUMN_WIDTH);
     if (remember) entry.dockedColumnWidth = clamped;
     setAiColumnWidth(sidebar, clamped);
     syncDockedWorkspaceLayout(sidebar);
   }
   function setDockedNoteColumnWidth(entry, sidebar, width, remember = true) {
-    const clamped = Math.max(
-      MIN_NOTE_COLUMN_WIDTH,
-      Math.min(MAX_NOTE_COLUMN_WIDTH, Math.round(width))
-    );
+    const clamped = clampWidth(width, MIN_NOTE_COLUMN_WIDTH, MAX_NOTE_COLUMN_WIDTH);
     if (remember) entry.dockedNoteColumnWidth = clamped;
     setColumnWidth(sidebar.noteColumn, clamped);
     syncDockedWorkspaceLayout(sidebar);
@@ -87678,23 +88073,69 @@ ${result.text}`;
       if (mouseEvent.button !== 0) return;
       mouseEvent.preventDefault();
       mouseEvent.stopPropagation();
-      const onMouseMove = (moveEvent) => {
-        const pointer = moveEvent;
-        setDockedColumnWidth(
-          entry,
-          sidebar,
-          mainWindow.innerWidth - pointer.clientX
+      removeActiveDrag?.();
+      const root = mainWindow.document.documentElement;
+      const noteVisible = isNoteColumnVisible(sidebar);
+      let rafId = 0;
+      let pendingClientX = mouseEvent.clientX;
+      let hasMoved = false;
+      sidebar.dockedDragging = true;
+      root?.classList.add("zai-resizing");
+      const flush = () => {
+        rafId = 0;
+        const desiredAi = clampWidth(
+          mainWindow.innerWidth - pendingClientX,
+          MIN_AI_COLUMN_WIDTH,
+          MAX_AI_COLUMN_WIDTH
         );
-        fitDockedWorkspaceToWindow(entry, sidebar);
+        entry.dockedColumnWidth = desiredAi;
+        const widths = computeDockedWorkspaceWidths(
+          mainWindow.innerWidth,
+          desiredAi,
+          entry.dockedNoteColumnWidth,
+          noteVisible
+        );
+        applyDockedWorkspaceWidths(entry, sidebar, widths);
       };
-      const onMouseUp = () => removeActiveDrag?.();
+      const onMouseMove = (moveEvent) => {
+        pendingClientX = moveEvent.clientX;
+        hasMoved = true;
+        if (rafId) return;
+        if (typeof mainWindow.requestAnimationFrame === "function") {
+          rafId = mainWindow.requestAnimationFrame(flush);
+        } else {
+          flush();
+        }
+      };
+      const finish = (commit) => {
+        if (rafId) {
+          mainWindow.cancelAnimationFrame?.(rafId);
+          rafId = 0;
+          if (commit && hasMoved) flush();
+        }
+        removeActiveDrag?.();
+        if (commit && hasMoved) {
+          syncFullTranslationHostLayout(sidebar);
+          saveReaderLayoutPrefs({ dockedAiWidth: entry.dockedColumnWidth });
+        }
+      };
+      const onMouseUp = () => finish(true);
+      const onBlur = () => finish(false);
       removeActiveDrag = () => {
+        if (rafId) {
+          mainWindow.cancelAnimationFrame?.(rafId);
+          rafId = 0;
+        }
+        sidebar.dockedDragging = false;
+        root?.classList.remove("zai-resizing");
         mainWindow.removeEventListener("mousemove", onMouseMove, true);
         mainWindow.removeEventListener("mouseup", onMouseUp, true);
+        mainWindow.removeEventListener("blur", onBlur);
         removeActiveDrag = void 0;
       };
       mainWindow.addEventListener("mousemove", onMouseMove, true);
       mainWindow.addEventListener("mouseup", onMouseUp, true);
+      mainWindow.addEventListener("blur", onBlur);
     };
     sidebar.splitter.addEventListener("mousedown", onMouseDown, true);
     return () => {
@@ -87710,24 +88151,74 @@ ${result.text}`;
       if (mouseEvent.button !== 0 || !isNoteColumnVisible(sidebar)) return;
       mouseEvent.preventDefault();
       mouseEvent.stopPropagation();
-      const onMouseMove = (moveEvent) => {
-        const pointer = moveEvent;
-        const aiWidth = measuredElementWidth(sidebar.column) ?? entry.dockedColumnWidth;
-        setDockedNoteColumnWidth(
-          entry,
-          sidebar,
-          mainWindow.innerWidth - pointer.clientX - aiWidth - DOCKED_AI_SPLITTER_WIDTH - DOCKED_NOTE_SPLITTER_WIDTH
+      removeActiveDrag?.();
+      const root = mainWindow.document.documentElement;
+      const fixedAiWidth = computeDockedWorkspaceWidths(
+        mainWindow.innerWidth,
+        entry.dockedColumnWidth,
+        entry.dockedNoteColumnWidth,
+        true
+      ).aiWidth;
+      let rafId = 0;
+      let pendingClientX = mouseEvent.clientX;
+      let hasMoved = false;
+      sidebar.dockedDragging = true;
+      root?.classList.add("zai-resizing");
+      const flush = () => {
+        rafId = 0;
+        const desiredNote = clampWidth(
+          mainWindow.innerWidth - pendingClientX - fixedAiWidth - DOCKED_AI_SPLITTER_WIDTH - DOCKED_NOTE_SPLITTER_WIDTH,
+          MIN_NOTE_COLUMN_WIDTH,
+          MAX_NOTE_COLUMN_WIDTH
         );
-        fitDockedWorkspaceToWindow(entry, sidebar);
+        entry.dockedNoteColumnWidth = desiredNote;
+        const widths = computeDockedWorkspaceWidths(
+          mainWindow.innerWidth,
+          entry.dockedColumnWidth,
+          desiredNote,
+          true
+        );
+        applyDockedWorkspaceWidths(entry, sidebar, widths);
       };
-      const onMouseUp = () => removeActiveDrag?.();
+      const onMouseMove = (moveEvent) => {
+        pendingClientX = moveEvent.clientX;
+        hasMoved = true;
+        if (rafId) return;
+        if (typeof mainWindow.requestAnimationFrame === "function") {
+          rafId = mainWindow.requestAnimationFrame(flush);
+        } else {
+          flush();
+        }
+      };
+      const finish = (commit) => {
+        if (rafId) {
+          mainWindow.cancelAnimationFrame?.(rafId);
+          rafId = 0;
+          if (commit && hasMoved) flush();
+        }
+        removeActiveDrag?.();
+        if (commit && hasMoved) {
+          syncFullTranslationHostLayout(sidebar);
+          saveReaderLayoutPrefs({ noteWidth: entry.dockedNoteColumnWidth });
+        }
+      };
+      const onMouseUp = () => finish(true);
+      const onBlur = () => finish(false);
       removeActiveDrag = () => {
+        if (rafId) {
+          mainWindow.cancelAnimationFrame?.(rafId);
+          rafId = 0;
+        }
+        sidebar.dockedDragging = false;
+        root?.classList.remove("zai-resizing");
         mainWindow.removeEventListener("mousemove", onMouseMove, true);
         mainWindow.removeEventListener("mouseup", onMouseUp, true);
+        mainWindow.removeEventListener("blur", onBlur);
         removeActiveDrag = void 0;
       };
       mainWindow.addEventListener("mousemove", onMouseMove, true);
       mainWindow.addEventListener("mouseup", onMouseUp, true);
+      mainWindow.addEventListener("blur", onBlur);
     };
     sidebar.noteSplitter.addEventListener("mousedown", onMouseDown, true);
     return () => {
@@ -87792,11 +88283,16 @@ ${result.text}`;
       }) ?? 0;
     };
     const stylesheets = [];
+    const doc = entry.mainWindow.document;
+    for (const id of [SIDEBAR_STYLESHEET_ID, KATEX_STYLESHEET_ID]) {
+      const link = doc.getElementById(id);
+      if (link) stylesheets.push(link);
+    }
     for (const column of [sidebar.column, sidebar.noteColumn]) {
       for (const link of column.querySelectorAll(
         'link[rel="stylesheet"]'
       )) {
-        stylesheets.push(link);
+        if (!stylesheets.includes(link)) stylesheets.push(link);
       }
     }
     for (const stylesheet of stylesheets) {
@@ -87845,11 +88341,7 @@ ${result.text}`;
     };
   }
   function closeSidebarNoteColumn(sidebar) {
-    sidebar.noteItemID = void 0;
-    sidebar.noteEditorCleanup?.();
-    sidebar.noteEditorCleanup = void 0;
-    sidebar.noteMount.replaceChildren();
-    setNoteColumnVisible(sidebar, false);
+    void getMultiNotes().close(sidebar).catch(error => getMultiNotes().reportError(sidebar, error));
   }
   function collapseEmbeddedSidebar(sidebar) {
     const column = sidebar.column;
@@ -87969,6 +88461,168 @@ ${result.text}`;
       leaveDockedSidebarLayout(sidebar, true);
     }
   }
+  function ensureSidebarStylesheets(doc) {
+    const target = doc?.head ?? doc?.documentElement;
+    if (!target) return [];
+    const darkStyle = target === doc.documentElement ? doc.getElementById("zai-sidebar-dark-mode-style") : null;
+    const specs = [
+      [SIDEBAR_STYLESHEET_ID, `chrome://${addon.data.config.addonRef}/content/sidebar.css`],
+      [KATEX_STYLESHEET_ID, `chrome://${addon.data.config.addonRef}/content/katex/katex.min.css`]
+    ];
+    const links = [];
+    for (const [id, href] of specs) {
+      let link = doc.getElementById(id);
+      if (!link) {
+        link = doc.createElementNS(XHTML_NS2, "link");
+        link.id = id;
+        link.rel = "stylesheet";
+        link.href = href;
+        if (darkStyle && darkStyle.parentNode === target) {
+          target.insertBefore(link, darkStyle);
+        } else {
+          target.append(link);
+        }
+      } else if (link.href !== href) {
+        link.href = href;
+      }
+      links.push(link);
+    }
+    return links;
+  }
+  function removeSidebarStylesheets(doc) {
+    if (!doc) return;
+    doc.getElementById(SIDEBAR_STYLESHEET_ID)?.remove();
+    doc.getElementById(KATEX_STYLESHEET_ID)?.remove();
+  }
+  function installEmbeddedSplitterDrag(win, state) {
+    const doc = win.document;
+    let removeActiveDrag;
+    const attach = (splitterEl, options) => {
+      if (!splitterEl) return () => {};
+      const onMouseDown = (event) => {
+        if (event.button !== 0) return;
+        if (dockedSidebarLayouts.has(state)) return;
+        if (!options.isVisible()) return;
+        event.preventDefault();
+        event.stopPropagation();
+        removeActiveDrag?.();
+        const root = doc.documentElement;
+        const startX = event.clientX;
+        const startWidth = options.getStartWidth();
+        const otherWidth = options.getOtherWidth();
+        const winWidth = Number.isFinite(win.innerWidth) && win.innerWidth > 0 ? win.innerWidth : 0;
+        const safeMaxWidth = winWidth > 0 ? Math.max(options.minWidth, Math.min(options.maxWidth, winWidth - otherWidth - 240)) : options.maxWidth;
+        const splitterRect = splitterEl.getBoundingClientRect?.();
+        const columnRect = options.getColumn().getBoundingClientRect?.();
+        const guideBaseX = splitterRect && (splitterRect.left > 0 || splitterRect.width > 0) ? splitterRect.left + splitterRect.width / 2 : startX;
+        const guide = doc.createElementNS(XHTML_NS2, "div");
+        guide.className = "zai-resizing-guide";
+        guide.style.transform = `translate3d(${Math.round(guideBaseX)}px, 0, 0)`;
+        if (columnRect && columnRect.height > 0) {
+          guide.style.top = `${Math.round(columnRect.top)}px`;
+          guide.style.height = `${Math.round(columnRect.height)}px`;
+        }
+        root?.append(guide);
+        root?.classList.add("zai-resizing");
+        state.embeddedDragging = true;
+        let pendingClientX = startX;
+        let hasMoved = false;
+        let rafId = 0;
+        const updateGuide = () => {
+          rafId = 0;
+          const nextWidth = clampWidth(
+            startWidth + (startX - pendingClientX),
+            options.minWidth,
+            safeMaxWidth
+          );
+          const guideX = Math.round(guideBaseX - (nextWidth - startWidth));
+          guide.style.transform = `translate3d(${guideX}px, 0, 0)`;
+        };
+        const onMouseMove = (moveEvent) => {
+          pendingClientX = moveEvent.clientX;
+          hasMoved = true;
+          if (rafId) return;
+          if (typeof win.requestAnimationFrame === "function") {
+            rafId = win.requestAnimationFrame(updateGuide);
+          } else {
+            updateGuide();
+          }
+        };
+        const cleanupDrag = () => {
+          if (rafId) {
+            win.cancelAnimationFrame?.(rafId);
+            rafId = 0;
+          }
+          guide.remove();
+          root?.classList.remove("zai-resizing");
+          state.embeddedDragging = false;
+          win.removeEventListener("mousemove", onMouseMove, true);
+          win.removeEventListener("mouseup", onMouseUp, true);
+          win.removeEventListener("keydown", onKeyDown, true);
+          win.removeEventListener("blur", onBlur);
+          removeActiveDrag = void 0;
+        };
+        const onMouseUp = (upEvent) => {
+          const finalClientX = typeof upEvent?.clientX === "number" ? upEvent.clientX : pendingClientX;
+          const finalWidth = clampWidth(
+            startWidth + (startX - finalClientX),
+            options.minWidth,
+            safeMaxWidth
+          );
+          cleanupDrag();
+          if (hasMoved || finalWidth !== startWidth) {
+            options.commitWidth(finalWidth);
+          }
+        };
+        const onKeyDown = (keyEvent) => {
+          if (keyEvent.key !== "Escape") return;
+          keyEvent.preventDefault();
+          keyEvent.stopPropagation();
+          cleanupDrag();
+        };
+        const onBlur = () => cleanupDrag();
+        removeActiveDrag = cleanupDrag;
+        win.addEventListener("mousemove", onMouseMove, true);
+        win.addEventListener("mouseup", onMouseUp, true);
+        win.addEventListener("keydown", onKeyDown, true);
+        win.addEventListener("blur", onBlur);
+      };
+      splitterEl.addEventListener("mousedown", onMouseDown, true);
+      return () => splitterEl.removeEventListener("mousedown", onMouseDown, true);
+    };
+    const removeAi = attach(state.splitter, {
+      minWidth: MIN_AI_COLUMN_WIDTH,
+      maxWidth: MAX_AI_COLUMN_WIDTH,
+      isVisible: () => !isColumnCollapsed(state),
+      getColumn: () => state.column,
+      getStartWidth: () => measuredElementWidth(state.column) ?? DEFAULT_AI_COLUMN_WIDTH,
+      getOtherWidth: () => isNoteColumnVisible(state) ? measuredElementWidth(state.noteColumn) ?? 0 : 0,
+      commitWidth: (width) => {
+        setAiColumnWidth(state, width);
+        updateToggleButton(state);
+        syncFullTranslationHostLayout(state);
+        saveReaderLayoutPrefs({ aiWidth: width });
+      }
+    });
+    const removeNote = attach(state.noteSplitter, {
+      minWidth: MIN_NOTE_COLUMN_WIDTH,
+      maxWidth: MAX_NOTE_COLUMN_WIDTH,
+      isVisible: () => isNoteColumnVisible(state),
+      getColumn: () => state.noteColumn,
+      getStartWidth: () => measuredElementWidth(state.noteColumn) ?? DEFAULT_NOTE_COLUMN_WIDTH,
+      getOtherWidth: () => isColumnCollapsed(state) ? 0 : measuredElementWidth(state.column) ?? 0,
+      commitWidth: (width) => {
+        setColumnWidth(state.noteColumn, width);
+        syncFullTranslationHostLayout(state);
+        saveReaderLayoutPrefs({ noteWidth: width });
+      }
+    });
+    return () => {
+      removeActiveDrag?.();
+      removeAi();
+      removeNote();
+    };
+  }
   function registerSidebar() {
     registered = true;
     registerReaderSelectionCapture();
@@ -88033,29 +88687,15 @@ ${result.text}`;
     column.addEventListener("wheel", (event) => event.stopPropagation(), {
       passive: true
     });
-    const link = doc.createElementNS(XHTML_NS2, "link");
-    link.rel = "stylesheet";
-    link.href = `chrome://${addon.data.config.addonRef}/content/sidebar.css`;
-    const katexLink = doc.createElementNS(XHTML_NS2, "link");
-    katexLink.rel = "stylesheet";
-    katexLink.href = `chrome://${addon.data.config.addonRef}/content/katex/katex.min.css`;
-    const noteLink = doc.createElementNS(XHTML_NS2, "link");
-    noteLink.rel = "stylesheet";
-    noteLink.href = `chrome://${addon.data.config.addonRef}/content/sidebar.css`;
-    const noteKatexLink = doc.createElementNS(
-      XHTML_NS2,
-      "link"
-    );
-    noteKatexLink.rel = "stylesheet";
-    noteKatexLink.href = `chrome://${addon.data.config.addonRef}/content/katex/katex.min.css`;
+    ensureSidebarStylesheets(doc);
     const mount = doc.createElementNS(XHTML_NS2, "div");
     mount.id = ROOT_ID;
     mount.className = "zai-root-independent";
     const noteMount = doc.createElementNS(XHTML_NS2, "div");
     noteMount.id = NOTE_ROOT_ID;
     noteMount.className = "zai-note-root";
-    noteColumn.append(noteLink, noteKatexLink, noteMount);
-    column.append(link, katexLink, mount);
+    noteColumn.append(noteMount);
+    column.append(mount);
     parent.insertBefore(noteSplitter, contextPane.nextSibling);
     parent.insertBefore(noteColumn, noteSplitter.nextSibling);
     parent.insertBefore(splitter, noteColumn.nextSibling);
@@ -88068,16 +88708,9 @@ ${result.text}`;
       noteSplitter,
       noteMount
     };
-    splitter.addEventListener("command", () => {
-      updateToggleButton(state);
-      syncFullTranslationHostLayout(state);
-    });
-    splitter.addEventListener("mouseup", () => {
-      updateToggleButton(state);
-      syncFullTranslationHostLayout(state);
-    });
     windowSidebars.set(win, state);
     mountedWindows.add(win);
+    state.embeddedDragCleanup = installEmbeddedSplitterDrag(win, state);
     installReaderLayoutMemory(win, state);
     installToggleButton(win, state);
     installFloatingToggle(win, state);
@@ -88086,6 +88719,7 @@ ${result.text}`;
     installSidebarCopyHandler(win, state);
     installSidebarSelectionMenu(win, state);
     installReaderPromptShortcutHandler(win, state);
+    if (typeof _globalThis !== "undefined") _globalThis.weeklyOps?.attachWindow?.(win);
     renderWindowSidebar(win);
     const panelState = states2.get(state.mount);
     if (panelState && layoutPrefs.aiOpen === true) {
@@ -88103,63 +88737,93 @@ ${result.text}`;
     win.setTimeout(() => registerSidebarForWindow(win), 250);
   }
   function installReaderLayoutMemory(win, state) {
-    let aiDragging = false;
     let aiSaveTimer;
-    const rememberAi = () => {
-      aiDragging = false;
-      if (aiSaveTimer != null) win.clearTimeout(aiSaveTimer);
-      aiSaveTimer = void 0;
-      rememberLastAiWidth(state);
-    };
-    const remember = () => {
-      rememberLastNoteWidth(state);
-      if (aiDragging || aiSaveTimer != null) rememberAi();
-    };
+    let resizeRafId = 0;
+    let winResizeRafId = 0;
+    const isDragging = () => Boolean(state.embeddedDragging || state.dockedDragging);
     const rememberOnClose = () => {
       saveReaderLayoutPrefs({ aiOpen: !isColumnCollapsed(state) });
-      remember();
-    };
-    const startAiDrag = (event) => {
-      if (event.button === 0) aiDragging = true;
+      rememberLastNoteWidth(state);
+      rememberLastAiWidth(state);
     };
     const scheduleAiRemember = () => {
+      if (isDragging()) return;
       if (aiSaveTimer != null) win.clearTimeout(aiSaveTimer);
-      aiSaveTimer = win.setTimeout(rememberAi, 0);
+      aiSaveTimer = win.setTimeout(() => {
+        aiSaveTimer = void 0;
+        if (isDragging()) return;
+        updateToggleButton(state);
+        syncFullTranslationHostLayout(state);
+        rememberLastAiWidth(state);
+      }, LAYOUT_SAVE_DEBOUNCE_MS);
     };
-    const syncTranslation = () => syncFullTranslationHostLayout(state);
+    const syncTranslation = () => {
+      if (isDragging()) return;
+      syncFullTranslationHostLayout(state);
+    };
+    const scheduleWinResizeSync = () => {
+      if (isDragging() || winResizeRafId) return;
+      if (typeof win.requestAnimationFrame === "function") {
+        winResizeRafId = win.requestAnimationFrame(() => {
+          winResizeRafId = 0;
+          syncTranslation();
+        });
+      } else {
+        syncTranslation();
+      }
+    };
     const scheduleRemember = () => {
+      if (isDragging()) return;
       if (state.layoutSaveTimer != null) win.clearTimeout(state.layoutSaveTimer);
       state.layoutSaveTimer = win.setTimeout(() => {
         state.layoutSaveTimer = void 0;
+        if (isDragging()) return;
         rememberLastNoteWidth(state);
-      }, 180);
+      }, LAYOUT_SAVE_DEBOUNCE_MS);
+    };
+    const scheduleResizeObserverTick = () => {
+      if (isDragging() || resizeRafId) return;
+      if (typeof win.requestAnimationFrame === "function") {
+        resizeRafId = win.requestAnimationFrame(() => {
+          resizeRafId = 0;
+          if (isDragging()) return;
+          scheduleRemember();
+          syncTranslation();
+        });
+      } else {
+        scheduleRemember();
+        syncTranslation();
+      }
     };
     let resizeObserver;
     const ResizeObserverCtor = win.ResizeObserver;
     if (typeof ResizeObserverCtor === "function") {
-      resizeObserver = new ResizeObserverCtor(() => {
-        scheduleRemember();
-        syncTranslation();
-      });
+      resizeObserver = new ResizeObserverCtor(scheduleResizeObserverTick);
       resizeObserver?.observe(state.noteColumn);
       resizeObserver?.observe(state.column);
     }
     state.noteSplitter.addEventListener("command", scheduleRemember);
-    state.noteSplitter.addEventListener("mouseup", remember);
-    state.splitter.addEventListener("mousedown", startAiDrag, true);
     state.splitter.addEventListener("command", scheduleAiRemember);
-    win.addEventListener("mouseup", remember, true);
-    win.addEventListener("resize", syncTranslation);
+    win.addEventListener("resize", scheduleWinResizeSync);
     state.layoutCleanup = () => {
       rememberOnClose();
       resizeObserver?.disconnect();
-      state.splitter.removeEventListener("mousedown", startAiDrag, true);
+      if (resizeRafId) {
+        win.cancelAnimationFrame?.(resizeRafId);
+        resizeRafId = 0;
+      }
+      if (winResizeRafId) {
+        win.cancelAnimationFrame?.(winResizeRafId);
+        winResizeRafId = 0;
+      }
       state.splitter.removeEventListener("command", scheduleAiRemember);
       state.noteSplitter.removeEventListener("command", scheduleRemember);
-      state.noteSplitter.removeEventListener("mouseup", remember);
-      win.removeEventListener("mouseup", remember, true);
-      win.removeEventListener("resize", syncTranslation);
+      win.removeEventListener("resize", scheduleWinResizeSync);
       win.removeEventListener("beforeunload", rememberOnClose);
+      if (aiSaveTimer != null) {
+        win.clearTimeout(aiSaveTimer);
+        aiSaveTimer = void 0;
+      }
       if (state.layoutSaveTimer != null) {
         win.clearTimeout(state.layoutSaveTimer);
         state.layoutSaveTimer = void 0;
@@ -88267,9 +88931,9 @@ ${result.text}`;
   }
   function installReaderPromptShortcutHandler(win, sidebar) {
     const installedWindows = /* @__PURE__ */ new WeakSet();
-    const cleanupCallbacks = [];
+    const windowCleanups = /* @__PURE__ */ new Map();
     const addWindow = (targetWin) => {
-      if (!targetWin || installedWindows.has(targetWin)) return;
+      if (!targetWin || isWindowStale(targetWin) || installedWindows.has(targetWin)) return;
       installedWindows.add(targetWin);
       const handler = (event) => {
         if (handleImmersiveModeShortcut(win, event)) return;
@@ -88278,12 +88942,45 @@ ${result.text}`;
         if (handleReaderTaskEscape(win, targetWin, sidebar, event)) return;
         void handleReaderPromptShortcut(win, targetWin, sidebar, event);
       };
+      let cleaned = false;
+      const cleanup = () => {
+        if (cleaned) return;
+        cleaned = true;
+        windowCleanups.delete(targetWin);
+        installedWindows.delete(targetWin);
+        try {
+          targetWin.removeEventListener("keydown", handler, true);
+        } catch {
+        }
+        if (targetWin !== win) {
+          try {
+            targetWin.removeEventListener("unload", onWindowClose, false);
+            targetWin.removeEventListener("pagehide", onWindowClose, false);
+          } catch {
+          }
+        }
+      };
+      const onWindowClose = (event) => {
+        if (event?.target && event.target !== targetWin && event.target !== targetWin.document) return;
+        cleanup();
+      };
       targetWin.addEventListener("keydown", handler, true);
-      cleanupCallbacks.push(
-        () => targetWin.removeEventListener("keydown", handler, true)
-      );
+      if (targetWin !== win) {
+        try {
+          targetWin.addEventListener("unload", onWindowClose, false);
+          targetWin.addEventListener("pagehide", onWindowClose, false);
+        } catch {
+        }
+      }
+      windowCleanups.set(targetWin, cleanup);
+    };
+    const pruneClosedWindows = () => {
+      for (const [targetWin, cleanup] of Array.from(windowCleanups.entries())) {
+        if (targetWin !== win && isWindowStale(targetWin)) cleanup();
+      }
     };
     const installLikelyReaderWindows = () => {
+      pruneClosedWindows();
       addWindow(win);
       const reader = getActiveReader(win);
       for (const readerWin of activeReaderWindows(reader)) addWindow(readerWin);
@@ -88292,7 +88989,8 @@ ${result.text}`;
     const monitorID = win.setInterval(installLikelyReaderWindows, 500);
     sidebar.promptShortcutCleanup = () => {
       win.clearInterval(monitorID);
-      for (const cleanup of cleanupCallbacks) cleanup();
+      for (const cleanup of Array.from(windowCleanups.values())) cleanup();
+      windowCleanups.clear();
     };
   }
   function handleImmersiveModeShortcut(win, event) {
@@ -88395,9 +89093,10 @@ ${result.text}`;
   function installSidebarCopyHandler(win, sidebar) {
     const doc = win.document;
     const installedWindows = /* @__PURE__ */ new WeakSet();
-    const installedTargets = [];
-    const addTarget = (target, sourceWin) => {
-      if (!target || installedTargets.includes(target)) return;
+    const installedTargets = /* @__PURE__ */ new WeakSet();
+    const windowCleanups = /* @__PURE__ */ new Map();
+    const addTarget = (target, sourceWin, targetCleanups) => {
+      if (!target || installedTargets.has(target)) return;
       const keydownHandler = (event) => {
         const isCopyCombo = (event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "c";
         if (!isCopyCombo) return;
@@ -88427,31 +89126,74 @@ ${result.text}`;
       target.addEventListener("keydown", keydownHandler, true);
       target.addEventListener("copy", copyHandler, true);
       target.addEventListener("command", commandHandler, true);
-      installedTargets.push(target);
-      cleanupCallbacks.push(() => {
-        target.removeEventListener(
-          "keydown",
-          keydownHandler,
-          true
-        );
-        target.removeEventListener("copy", copyHandler, true);
-        target.removeEventListener("command", commandHandler, true);
+      installedTargets.add(target);
+      targetCleanups.push(() => {
+        installedTargets.delete(target);
+        try {
+          target.removeEventListener(
+            "keydown",
+            keydownHandler,
+            true
+          );
+          target.removeEventListener("copy", copyHandler, true);
+          target.removeEventListener("command", commandHandler, true);
+        } catch {
+        }
       });
     };
     const addWindow = (targetWin) => {
-      if (!targetWin || installedWindows.has(targetWin)) return;
+      if (!targetWin || isWindowStale(targetWin) || installedWindows.has(targetWin)) return;
       installedWindows.add(targetWin);
-      addTarget(targetWin, targetWin);
+      const targetCleanups = [];
+      addTarget(targetWin, targetWin, targetCleanups);
       try {
-        addTarget(targetWin.document, targetWin);
-        addTarget(targetWin.document.getElementById("cmd_copy"), targetWin);
-        addTarget(targetWin.document.getElementById("key_copy"), targetWin);
+        addTarget(targetWin.document, targetWin, targetCleanups);
+        addTarget(targetWin.document.getElementById("cmd_copy"), targetWin, targetCleanups);
+        addTarget(targetWin.document.getElementById("key_copy"), targetWin, targetCleanups);
         addTarget(
           targetWin.document.getElementById("editMenuCommands"),
-          targetWin
+          targetWin,
+          targetCleanups
         );
-        addTarget(targetWin.document.getElementById("editMenuKeys"), targetWin);
+        addTarget(targetWin.document.getElementById("editMenuKeys"), targetWin, targetCleanups);
       } catch {
+      }
+      let cleaned = false;
+      const cleanup = () => {
+        if (cleaned) return;
+        cleaned = true;
+        windowCleanups.delete(targetWin);
+        installedWindows.delete(targetWin);
+        if (targetWin !== win) {
+          try {
+            targetWin.removeEventListener("unload", onWindowClose, false);
+            targetWin.removeEventListener("pagehide", onWindowClose, false);
+          } catch {
+          }
+        }
+        for (const fn of targetCleanups.splice(0)) {
+          try {
+            fn();
+          } catch {
+          }
+        }
+      };
+      const onWindowClose = (event) => {
+        if (event?.target && event.target !== targetWin && event.target !== targetWin.document) return;
+        cleanup();
+      };
+      if (targetWin !== win) {
+        try {
+          targetWin.addEventListener("unload", onWindowClose, false);
+          targetWin.addEventListener("pagehide", onWindowClose, false);
+        } catch {
+        }
+      }
+      windowCleanups.set(targetWin, cleanup);
+    };
+    const pruneClosedWindows = () => {
+      for (const [targetWin, cleanup] of Array.from(windowCleanups.entries())) {
+        if (targetWin !== win && isWindowStale(targetWin)) cleanup();
       }
     };
     const cleanupCallbacks = [];
@@ -88463,6 +89205,7 @@ ${result.text}`;
       cacheSidebarSelection(sidebar, text2, "selection-cache");
     };
     const installLikelyFrameWindows = () => {
+      pruneClosedWindows();
       addWindow(win);
       installDescendantFrameCopyHandlers(win, addWindow);
       const reader = getActiveReader(win);
@@ -88488,6 +89231,8 @@ ${result.text}`;
       sidebar.noteColumn.removeEventListener("keyup", cacheSelection, true);
     });
     sidebar.copyHandlerCleanup = () => {
+      for (const cleanup of Array.from(windowCleanups.values())) cleanup();
+      windowCleanups.clear();
       for (const cleanup of cleanupCallbacks.splice(0)) cleanup();
     };
   }
@@ -88992,6 +89737,8 @@ ${result.text}`;
   function unregisterSidebarForWindow(win) {
     const state = windowSidebars.get(win);
     if (!state) return;
+    state.embeddedDragCleanup?.();
+    state.embeddedDragCleanup = void 0;
     state.layoutCleanup?.();
     state.layoutCleanup = void 0;
     leaveDockedSidebarLayout(state, false);
@@ -89009,6 +89756,7 @@ ${result.text}`;
     state.splitter.remove();
     state.column.remove();
     state.noteSplitter.remove();
+    localMultiNotes?.release(state);
     state.noteEditorCleanup?.();
     state.noteEditorCleanup = void 0;
     state.copyHandlerCleanup?.();
@@ -89020,8 +89768,10 @@ ${result.text}`;
     state.initialRefreshCleanup?.();
     state.initialRefreshCleanup = void 0;
     state.noteColumn.remove();
+    removeSidebarStylesheets(win.document);
     state.toggleButton?.remove();
     state.floatingButton?.remove();
+    if (typeof _globalThis !== "undefined") _globalThis.weeklyOps?.detachWindow?.(win);
     stopSelectionMonitor(win, state);
     mountedWindows.delete(win);
     windowSidebars.delete(win);
@@ -89029,6 +89779,7 @@ ${result.text}`;
   function unregisterSidebar() {
     registered = false;
     unregisterReaderSelectionCapture();
+    readerByAttachmentID.clear();
     for (const win of Array.from(mountedWindows)) {
       unregisterSidebarForWindow(win);
     }
@@ -89038,6 +89789,13 @@ ${result.text}`;
     if (!state) return;
     const itemID = safeSelectedItemID(win);
     const panelState = states2.get(state.mount);
+    state.readerTabID = win.Zotero_Tabs?.selectedID;
+    const attachmentID = readerAttachmentID(getActiveReader(win));
+    if (panelState && state.readerAttachmentID !== attachmentID) resetTurnFullTextMode(panelState);
+    state.readerAttachmentID = attachmentID;
+    const translationReaderChanged = state.fullTranslationActive &&
+      !isFullTranslationReaderCurrent(state, fullTranslationRequests.get(state));
+    if (translationReaderChanged) void showFullTranslation(state, "pdf", false);
     if (panelState?.sending) {
       updateSelectionIndicators(state.mount, panelState.itemID);
       updateToggleButton(state);
@@ -89046,12 +89804,10 @@ ${result.text}`;
     const previousItemID = panelState?.itemID ?? null;
     renderMount(state.mount, itemID);
     if (itemID !== previousItemID) {
-      if (state.fullTranslationActive) {
-        void showFullTranslation(state);
-      } else if (state.overviewActive) {
+      if (!state.fullTranslationActive && state.overviewActive) {
         state.noteMount.replaceChildren();
         void showOverviewWindow(state);
-      } else if (isNoteColumnVisible(state)) {
+      } else if (!state.fullTranslationActive && isNoteColumnVisible(state)) {
         if (state.noteMount.dataset.noteView === "readingRoute") {
           void openRouteView(state);
         } else {
@@ -89066,27 +89822,24 @@ ${result.text}`;
     win.requestAnimationFrame?.(() => syncFullTranslationHostLayout(state));
   }
   function switchNoteForItem(sidebar, itemID) {
-    const note = findExistingNoteForItem(itemID);
-    if (note) {
-      sidebar.noteEditorCleanup?.();
-      sidebar.noteEditorCleanup = void 0;
-      sidebar.noteMount.replaceChildren();
-      sidebar.noteItemID = note.id;
-      renderNoteWindow(sidebar, note);
-    } else {
-      renderEmptyNoteView(sidebar, "normal");
-    }
-    updateOpenNoteButton(sidebar);
+    void getMultiNotes().run(sidebar, async () => {
+      if (states2.get(sidebar.mount)?.itemID !== itemID) return;
+      const note = findExistingNoteForItem(itemID);
+      if (note) await showNoteWindow(sidebar.noteMount.ownerDocument, note);
+      else renderEmptyNoteView(sidebar, "normal");
+      getMultiNotes().refresh(sidebar);
+      updateOpenNoteButton(sidebar);
+    }).catch(error => getMultiNotes().reportError(sidebar, error));
   }
   function findExistingNoteForItem(itemID) {
     if (itemID == null) return null;
     const item = getZoteroItem(itemID);
-    if (!item) return null;
-    if (isZoteroNote(item)) {
-      return isAiNote(item) || isReadingRouteNote(item) ? item : null;
-    }
-    const parent = parentItemForNotes(item);
-    return childNotesForItem(parent).find(isAiNote) ?? null;
+    if (!item || item.deleted) return null;
+    if (isZoteroNote(item)) return item;
+    const remembered = getMultiNotes().remembered(itemID);
+    if (remembered) return remembered;
+    const parent = parentItemForDedicatedLookup(item);
+    return parent ? childNotesForItem(parent).find(note => !note.deleted && isAiNote(note)) ?? null : null;
   }
   function safeSelectedItemID(win) {
     try {
@@ -90161,6 +90914,7 @@ ${result.text}`;
   var preferenceWatchTimers = [];
   var dirtyPreferenceSections = /* @__PURE__ */ new WeakMap();
   async function onStartup() {
+    initializeChatGPT();
     await Promise.all([
       Zotero.initializationPromise,
       Zotero.unlockPromise,
@@ -90178,6 +90932,13 @@ ${result.text}`;
       )
     );
     registerWebPromptHub();
+    if (typeof _globalThis !== "undefined") {
+      await _globalThis.weeklyOps?.startup?.().catch(
+        (error) => Zotero.debug(
+          `[Zotero AI Sidebar] Weekly ops startup failed: ${String(error)}`
+        )
+      );
+    }
     await Promise.all(
       Zotero.getMainWindows().map((win) => onMainWindowLoad(win))
     );
@@ -90199,16 +90960,22 @@ ${result.text}`;
     watchPreferencesPane(win);
   }
   async function onMainWindowUnload(win) {
+    const sidebar = windowSidebars.get(win);
+    if (sidebar) await saveVisibleNoteBeforeSwitch(sidebar);
+    stopPreferenceWatcherForWindow(win);
     unregisterSidebarForWindow(win);
     ztoolkit.unregisterAll();
   }
   async function onShutdown(isAppShutdown = false) {
+    if (localMultiNotes) await localMultiNotes.flushAll();
+    if (!isAppShutdown) localMultiNotes?.dispose();
     await flushQuickPromptSettings().catch(
       (error) => Zotero.debug(
         `[Zotero AI Sidebar] Quick prompt storage flush failed: ${String(error)}`
       )
     );
     await shutdownWebAgent();
+    if (typeof _globalThis !== "undefined") _globalThis.weeklyOps?.shutdown?.();
     if (isAppShutdown) return;
     unregisterWebPromptHub();
     stopAutoSyncTimer();
@@ -90241,16 +91008,41 @@ ${result.text}`;
     tick();
     preferenceWatchTimers.push({ win, timer: win.setInterval(tick, 500) });
   }
+  function stopPreferenceWatcherForWindow(win) {
+    if (!win) return;
+    preferenceWatchWindows.delete(win);
+    for (let i = preferenceWatchTimers.length - 1; i >= 0; i--) {
+      const entry = preferenceWatchTimers[i];
+      if (entry?.win === win) {
+        try {
+          entry.win.clearInterval(entry.timer);
+        } catch {
+        }
+        preferenceWatchTimers.splice(i, 1);
+      }
+    }
+  }
   function stopPreferenceWatchers() {
     while (preferenceWatchTimers.length) {
       const entry = preferenceWatchTimers.pop();
-      if (entry) entry.win.clearInterval(entry.timer);
+      if (entry) {
+        preferenceWatchWindows.delete(entry.win);
+        try {
+          entry.win.clearInterval(entry.timer);
+        } catch {
+        }
+      }
     }
   }
   function setupPreferencesPane(win, forceRender = false) {
     const doc = win.document;
     const root = byID(doc, "zotero-ai-sidebar-tool-settings");
     if (!root) return;
+    const chatGPT = initializeChatGPT();
+    if (chatGPT) chatGPT.onPresetsChanged = () => {
+      refreshSidebarPreferences();
+      if (root.isConnected) renderPresetSettings(doc, getActiveSidebarPresetId());
+    };
     if (forceRender || root.dataset.rendered !== "true") {
       localizeStaticUi(doc);
       renderPresetSettings(doc, getActiveSidebarPresetId());
@@ -90422,6 +91214,22 @@ ${result.text}`;
         immersiveToggleKey.value = getImmersiveToggleControlsKey(zoteroPrefs());
       });
     }
+    byID(doc, "zai-preset-add-antigravity")?.addEventListener("click", () => {
+      const ag = initializeAntigravity();
+      if (!ag) return;
+      const existing = readPresetControls(doc);
+      const preset = ag.createPreset({ existingPresets: existing });
+      const presets = [...existing, preset];
+      renderPresetRows(doc, presets);
+      openPresetRow(doc, preset.id);
+      updatePresetDirtyState(doc);
+      setStatus(
+        doc,
+        "zai-preset-status",
+        uiText("已新增 Antigravity 本地伴读配置，请点击顶部“保存更改”。", "Antigravity companion preset added. Click Save changes above.")
+      );
+    });
+    byID(doc, "zai-preset-add-chatgpt")?.addEventListener("click", () => initializeChatGPT().openSettings());
     byID(doc, "zai-preset-add-openai")?.addEventListener(
       "click",
       () => {
@@ -91746,7 +92554,7 @@ ${result.text}`;
     applyPresetStatusDot(status, preset.extras?.testStatus);
     const copy = el3(doc, "span", "zai-preset-picker-copy");
     const title = el3(doc, "span", "zai-preset-picker-title");
-    const provider = preset.provider === "anthropic" ? "Anthropic" : "OpenAI";
+    const provider = isAntigravityPreset(preset) ? "Antigravity" : preset.provider === "anthropic" ? "Anthropic" : "OpenAI";
     title.append(
       el3(doc, "strong", "", preset.label || provider),
       el3(doc, "span", "zai-preset-provider-badge", provider)
@@ -91777,6 +92585,23 @@ ${result.text}`;
     statusDot.title = status === "ok" ? uiText("\u8FDE\u63A5\u6D4B\u8BD5\u901A\u8FC7", "Connection test passed") : status === "failed" ? uiText("\u8FDE\u63A5\u6D4B\u8BD5\u5931\u8D25", "Connection test failed") : uiText("\u672A\u6D4B\u8BD5", "Not tested");
   }
   function presetRow(doc, preset) {
+    if (isChatGPTPreset(preset)) return initializeChatGPT().renderPresetRow(doc, preset);
+    if (isAntigravityPreset(preset)) return initializeAntigravity().renderPresetRow(doc, preset, {
+      onDelete(id) {
+        const next = readPresetControls(doc).filter((p3) => p3 && p3.id !== id);
+        renderPresetRows(doc, next);
+        updatePresetDirtyState(doc);
+      },
+      onDirty() {
+        updatePresetDirtyState(doc);
+      },
+      onTestSaved(updated) {
+        updatePresetInStorage(updated);
+        refreshPresetPickerItem(doc, updated);
+        activatePresetRow(doc, updated.id);
+        updatePresetDirtyState(doc);
+      }
+    });
     const card = doc.createElement("details");
     card.className = "zai-subcard zai-preset-row";
     card.dataset.id = preset.id;
@@ -92482,6 +93307,11 @@ ${result.text}`;
     );
     return Array.from(doc.querySelectorAll(".zai-preset-row")).map((row) => {
       const card = row;
+      if (card.dataset.chatgpt === "true") return previous.get(card.dataset.id);
+      if (card.dataset.antigravity === "true") {
+        const ag = initializeAntigravity();
+        return ag ? ag.readPresetCard(card, previous.get(card.dataset.id)) : previous.get(card.dataset.id);
+      }
       const provider = controlValue(card, "provider") === "anthropic" ? "anthropic" : "openai";
       const models = splitList(controlValue(card, "models"));
       const fallbackModel = DEFAULT_MODELS[provider];
@@ -92551,7 +93381,7 @@ ${result.text}`;
       (preset) => preset.apiKey || preset.baseUrl || preset.model || preset.models?.length
     );
     for (const preset of rawPresets) {
-      if (!preset.apiKey.trim()) {
+      if (!isChatGPTPreset(preset) && !isAntigravityPreset(preset) && !preset.apiKey.trim()) {
         setStatus(
           doc,
           "zai-preset-status",
@@ -92578,7 +93408,7 @@ ${result.text}`;
       for (const preset of rawPresets) {
         const saved = savedByID.get(preset.id);
         const connectionChanged = !saved || presetConnectivitySignature(saved) !== presetConnectivitySignature(preset);
-        if (preset.provider === "openai" && connectionChanged) {
+        if (preset.provider === "openai" && !isChatGPTPreset(preset) && !isAntigravityPreset(preset) && connectionChanged) {
           setStatus(
             doc,
             "zai-preset-status",
@@ -93262,6 +94092,18 @@ ${result.text}`;
     });
     Zotero[config.addonInstance] = addon;
   }
+  // Explicit, read-only model gateway for reviewed terminology extraction.
+  Zotero.AISidebarTextClient = {
+    async *stream(text, systemPrompt, signal, applyTerminology = false) {
+      const presets = JSON.parse(Zotero.Prefs.get("extensions.zotero-ai-sidebar.presets", true) || "[]");
+      const selected = Zotero.Prefs.get("extensions.zotero-ai-sidebar.selectedPresetID", true);
+      const preset = presets.find(p => p.id === selected);
+      if (!preset?.model || !hasModelCredentials(preset)) throw new Error("请先在 AI 侧栏选择已连接的模型。");
+      const provider = applyTerminology ? getProvider(preset) : getBaseProvider(preset);
+      yield* provider.stream([{ role: "user", content: text }], systemPrompt, preset, signal,
+        { tools: [], terminologyExtract: !applyTerminology, toolSettings: { webSearchMode: "disabled", mcpServers: [], arxivMcp: { enabled: false } } });
+    }
+  };
   function defineGlobal(name, getter) {
     Object.defineProperty(_globalThis, name, {
       get() {

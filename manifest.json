@@ -1,30 +1,30 @@
 {
-  "date": "2026-10-20",
+  "date": "2026-12-05",
   "platform": "windows-x64",
-  "zotero": "10.0.6",
+  "zotero": "10.0.10",
   "plugins": [
     {
       "file": "pdf2zh@guaguastandup.com.xpi",
       "id": "pdf2zh@guaguastandup.com",
       "name": "Zotero PDF2zh",
-      "version": "4.1.7",
-      "sha256": "e793d3ad169d0d5afaecfa6e6c936afd0f479f91fab99a92cafbf9f3bb89afec",
+      "version": "4.1.8",
+      "sha256": "546ff6e0c3d8e9064cfae545dcbc322c9f4c9f8066a4d109f8e909ac60cce354",
       "homepage": "https://github.com/guaguastandup/zotero-pdf2zh#readme"
     },
     {
       "file": "zotero-ai-sidebar-dark-mode@local.xpi",
       "id": "zotero-ai-sidebar-dark-mode@local",
       "name": "AI 侧栏深色模式",
-      "version": "1.0.3",
-      "sha256": "3e1a32f6ab89e8aa2e040b37ba9c6889cbaf1a70970962718d6afae8b234190a",
+      "version": "1.0.5",
+      "sha256": "f241142b732e37c70833b0702fc50aab5de38d2343f428eb7e246ff857e7782b",
       "homepage": ""
     },
     {
       "file": "zotero-ai-sidebar@local.xpi",
       "id": "zotero-ai-sidebar@local",
       "name": "Zotero AI Sidebar",
-      "version": "0.8.18",
-      "sha256": "a3b93246dc40730b1cf7a4c6e360e82580a5f49cb82b03c3e57d1c45c1ca8fee",
+      "version": "0.8.18.14",
+      "sha256": "137f0223592589ef73f1bd3688a3694df515701124fb339f9e4ffc1d007a7abe",
       "homepage": "https://github.com/xuhan-rgb/zotero-ai-sidebar#readme"
     },
     {
@@ -34,10 +34,26 @@
       "version": "2.4.8",
       "sha256": "8145e9972c507f6baee93b93d2c2e8e7fe24388c58f2cebe0a37e29db5de26e6",
       "homepage": "https://github.com/windingwind/zotero-pdf-translate#readme"
+    },
+    {
+      "file": "zotero-local-ocr@local.xpi",
+      "id": "zotero-local-ocr@local",
+      "name": "扫描 PDF 文字层（本地 OCR）",
+      "version": "1.0.1",
+      "sha256": "272e3ebb2044b3d700ad0708e39c2584c312dde1f280ad8592c5ab2f4ca7eb88",
+      "homepage": ""
+    },
+    {
+      "id": "zotero-terminology@local",
+      "file": "zotero-terminology@local.xpi",
+      "name": "专有名词库与水杉共享",
+      "version": "1.0.0",
+      "sha256": "d5827bf92c8a38452aad9766aa19554f8dbeaf4b1c2e792e93f764c2045e615a",
+      "homepage": ""
     }
   ],
   "pdf2zh_layout_safety": "bitmap-formula-protection-v1",
-  "ocr_status": "core_cli_implemented_zotero_integration_planned",
+  "ocr_status": "zotero_menu_and_same_parent_attachment_import_implemented",
   "upstream_sources": [
     {
       "component": "ai-sidebar",
@@ -60,15 +76,15 @@
     {
       "component": "zotero",
       "repository": "https://github.com/zotero/zotero",
-      "ref": "10.0.6",
+      "ref": "10.0.10",
       "license": "NOASSERTION"
     }
   ],
   "privacy": "No live profile, library, credentials, chats, logs or user PDFs are included.",
   "reader_archive": {
-    "file": "Zotero-10.0.6-win-x64-clean.zip",
-    "bytes": 137861929,
-    "sha256": "13894fb197aa011556ac3a8a47a2dfec3c83bb00f82779f972b188c10683577e",
+    "file": "Zotero-10.0.10-win-x64-clean.zip",
+    "bytes": 137847419,
+    "sha256": "d126685fc93562178efcdcd6d40d2c5f3bca257839a385a757d53633660652cf",
     "source": "unmodified installed Zotero application directory; no profile or library"
   },
   "publication_validation": {
@@ -79,5 +95,6 @@
     "powershell_syntax": "passed",
     "xpi_source_consistency": "passed",
     "plugin_dom_tests": "passed"
-  }
+  },
+  "terminology_status": "review-before-commit-and-metasequoia-sharing"
 }

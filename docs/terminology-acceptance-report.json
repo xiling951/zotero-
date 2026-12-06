@@ -1,0 +1,113 @@
+{
+  "schemaVersion": 1,
+  "date": "2026-10-25",
+  "status": "installed-and-core-workflows-accepted",
+  "targetIME": "Metasequoia IME 水杉输入法",
+  "personalDataIncluded": false,
+  "plugins": [
+    {
+      "id": "pdf2zh@guaguastandup.com",
+      "version": "4.1.8",
+      "sha256": "546ff6e0c3d8e9064cfae545dcbc322c9f4c9f8066a4d109f8e909ac60cce354"
+    },
+    {
+      "id": "zotero-ai-sidebar-dark-mode@local",
+      "version": "1.0.3",
+      "sha256": "3e1a32f6ab89e8aa2e040b37ba9c6889cbaf1a70970962718d6afae8b234190a"
+    },
+    {
+      "id": "zotero-ai-sidebar@local",
+      "version": "0.8.18.3",
+      "sha256": "42ccc293aee776644a669241fc2ab9b64b44b0056508e23c29ab8a4894273648"
+    },
+    {
+      "id": "zoteropdftranslate@euclpts.com",
+      "version": "2.4.8",
+      "sha256": "8145e9972c507f6baee93b93d2c2e8e7fe24388c58f2cebe0a37e29db5de26e6"
+    },
+    {
+      "id": "zotero-local-ocr@local",
+      "version": "1.0.1",
+      "sha256": "272e3ebb2044b3d700ad0708e39c2584c312dde1f280ad8592c5ab2f4ca7eb88"
+    },
+    {
+      "id": "zotero-terminology@local",
+      "version": "1.0.0",
+      "sha256": "d5827bf92c8a38452aad9766aa19554f8dbeaf4b1c2e792e93f764c2045e615a"
+    }
+  ],
+  "nativeLiveChecks": {
+    "controlsRendered": true,
+    "nativePDFRead": true,
+    "realAIExtraction": true,
+    "reviewBeforeWrite": true,
+    "reviewedTermsSaved": true,
+    "realTranslationUsesReviewedTerm": true,
+    "shuiFormatsExported": true,
+    "shuiUserOverridesPreserved": true,
+    "realIMEUntouched": true,
+    "pdf2zhReviewedSnapshot": true,
+    "syntheticCleanup": true
+  },
+  "restartChecks": {
+    "reviewedTermsRestored": true,
+    "syntheticCleanup": true
+  },
+  "formalInstallChecks": {
+    "sixPluginsActive": true,
+    "existingSettingsPreserved": true,
+    "originalLibraryItemsPreserved": true,
+    "countsNotReduced": true,
+    "formalWindowRendered": true,
+    "formalLibraryHasNoFixtureTerms": true,
+    "originalSelectedModelResponded": true,
+    "selectedModelExtractsTerms": true,
+    "extractionDidNotAutoCommit": true
+  },
+  "formalTableCounts": {
+    "items": 217,
+    "itemAttachments": 60,
+    "itemAnnotations": 133,
+    "itemNotes": 24
+  },
+  "preservation": {
+    "originalPDFCount": 55,
+    "originalPDFHashesPreserved": true,
+    "originalMessageCount": 188,
+    "originalMessagesPreserved": true,
+    "startupOverridesRestored": true,
+    "sqliteQuickCheckPassedBeforeInstall": true
+  },
+  "fullPDFTranslationChecks": {
+    "backendTaskSucceeded": true,
+    "translatedPDF": true,
+    "reviewedPreferredTermUsed": true,
+    "originalBackendConfigsRestored": true
+  },
+  "terminologyQuality": {
+    "approvedRows": 10,
+    "checkedParagraphs": 3,
+    "correctionCalls": 0,
+    "passed": true,
+    "documentTextLogged": false
+  },
+  "automatedChecks": {
+    "javascriptScripts": 8,
+    "backendTests": 26,
+    "privacyAndTerminologyGuardTests": 6,
+    "xpiConsistency": 6
+  },
+  "scope": {
+    "liveAIProvidersValidated": [
+      "DeepSeek isolated extraction and terminology-conditioned translation",
+      "Original formal ChatGPT preset connection and extraction"
+    ],
+    "qwenSidebarLiveExtraction": "request timed out in initial isolated check; no claim of live sidebar extraction validation",
+    "pdfTranslation": "existing configured API with actual synthetic one-page PDF; preferred target including parenthetical marker retained",
+    "inputMethod": "official Shui format export/import and controlled local-override merge; real personal dictionary not modified",
+    "ocr": "optional UI/queue integration and existing controller regression; no new full-book OCR accuracy claim",
+    "sharing": "explicit import/export and managed bilingual override sync, not real-time history synchronization"
+  },
+  "temporaryInstallAddonRemoved": true,
+  "githubPublished": false
+}

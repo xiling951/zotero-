@@ -1,0 +1,8 @@
+{
+  "manifest_version": 2,
+  "name": "专有名词库与水杉共享",
+  "version": "1.0.0",
+  "description": "AI 提取并审核术语，为翻译、伴读和笔记提供统一译名，导出水杉词库和本地释义。",
+  "author": "Zotero Reader Project",
+  "applications": { "zotero": { "id": "zotero-terminology@local", "strict_min_version": "10.0", "strict_max_version": "10.*", "update_url": "https://localhost/zotero-terminology/updates.json" } }
+}

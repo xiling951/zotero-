@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml">
+<head>
+  <meta charset="utf-8" />
+  <title>扫描 PDF 文字层</title>
+  <link rel="stylesheet" href="chrome://zotero-local-ocr/content/dialog.css" />
+  <script src="chrome://zotero-local-ocr/content/dialog.js" defer="defer"></script>
+</head>
+<body>
+  <h1>为扫描 PDF 添加文字层</h1>
+  <p class="muted">本机离线识别，无需 API Key。保留原 PDF，校验通过后将新附件放到同一文献条目下。</p>
+  <label for="attachment">PDF 附件</label>
+  <select id="attachment"></select>
+  <fieldset id="scope"><legend>识别范围（按 PDF 页码）</legend>
+    <label><input type="radio" name="scope" value="current" checked="checked" /> 当前页 <span id="current-page"></span></label>
+    <label><input type="radio" name="scope" value="range" /> 指定页码 <input id="pages" type="text" placeholder="例如 16-20,25" aria-label="页码范围" /></label>
+    <label><input type="radio" name="scope" value="all" /> 整本 PDF</label>
+  </fieldset>
+  <p class="muted">已有文字层与空白页会跳过。处理部分页时仍保留全书页序；原附件的批注不会自动迁移。</p>
+  <label><input id="extract-terminology" type="checkbox" /> 完成后打开 AI 术语提取（发送前可审核材料）</label>
+  <div class="actions"><button id="start">开始 OCR</button><button id="close">关闭窗口</button></div>
+  <p id="error" role="alert"></p>
+  <section aria-live="polite"><h2>识别进度</h2><div id="jobs">尚未开始任务。</div></section>
+</body>
+</html>

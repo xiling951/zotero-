@@ -28,6 +28,9 @@ jobs:
       - name: XPIs match manifest.json and src/plugins
         run: python tools/plugin_xpi.py check
 
+      - name: OAuth publication and reviewed terminology guards
+        run: python -m unittest discover -s tests -p "test_*.py" -q
+
       - name: PowerShell syntax
         shell: powershell
         run: |

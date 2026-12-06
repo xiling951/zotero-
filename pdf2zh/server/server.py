@@ -29,6 +29,7 @@ import socket  # 用于端口检查
 import time    # 用于 SSE 推送间隔
 import threading
 import uuid    # 用于生成任务唯一标识
+from collections import deque
 from datetime import datetime  # 用于记录任务开始/结束时间
 # 导入自动更新模块
 from utils.auto_update import check_for_updates, fetch_and_show_notices, perform_update_optimized
@@ -37,10 +38,11 @@ from utils.task_manager import task_manager
 # 导入带进度解析的命令执行器
 from utils.execute import execute_with_progress
 from utils.layout_policy import apply_layout_policy
+from utils.reviewed_terminology import with_reviewed_glossary, glossary_cli_args
 
 _VALUE_ERROR_RE = re.compile(r'(?m)^ValueError:\s*(?P<msg>.+)$')
 
-__version__ = "4.1.7"
+__version__ = "4.1.8"
 update_log = "远程/Docker 优先 HTTP 挂附件；新旧插件协议兼容；进度条显示翻译百分比；加固附件文件名；补齐额外字段白名单，可从下拉添加 *_enable_json_mode（默认关闭）。请同时更新插件和 Server。"
 
 ############# config file #########
@@ -78,6 +80,37 @@ default_env_tool = 'auto' # 自动沿用已有 uv/conda；新环境优先 uv
 enable_venv = True
 
 PORT = 8890     # 默认端口号
+
+STDERR_MAX_LINES = 500
+
+
+def _parse_max_concurrent_translations(value=None, default=2):
+    raw = os.environ.get('PDF2ZH_MAX_CONCURRENT_TRANSLATIONS') if value is None else value
+    if raw is None or str(raw).strip() == '':
+        return default
+    try:
+        return max(1, int(str(raw).strip()))
+    except (TypeError, ValueError):
+        return default
+
+
+MAX_CONCURRENT_TRANSLATIONS = _parse_max_concurrent_translations()
+_translation_semaphore = threading.BoundedSemaphore(MAX_CONCURRENT_TRANSLATIONS)
+
+
+def _run_with_translation_slot(task_id, worker):
+    acquired = _translation_semaphore.acquire(blocking=False)
+    if not acquired:
+        if task_id:
+            task_manager.update_task(task_id, {
+                'status': '排队等待中',
+                'message': f'已有 {MAX_CONCURRENT_TRANSLATIONS} 个翻译任务运行中，当前任务排队等待...',
+            })
+        _translation_semaphore.acquire()
+    try:
+        return worker()
+    finally:
+        _translation_semaphore.release()
 
 
 class _QuietAccessHandler(WSGIRequestHandler):
@@ -150,6 +183,7 @@ class PDFTranslator:
             'status': 'ok',
             'version': __version__,
             'layoutSafety': 'bitmap-formula-protection-v1',
+            'reviewedTerminology': True,
             'message': 'PDF2zh Server is running',
             'outputDir': os.path.abspath(output_folder),
         }), 200
@@ -398,7 +432,7 @@ class PDFTranslator:
         if self._client_wants_async_job():
             def run():
                 try:
-                    worker()
+                    _run_with_translation_slot(task_id, worker)
                 except Exception as exc:
                     task_manager.complete_task(task_id, 'failed', str(exc), error=str(exc))
                     self._exception_payload(exc, context=context)
@@ -408,7 +442,7 @@ class PDFTranslator:
 
         print(f"ℹ️ [Zotero PDF2zh Server] 旧插件协议：同步等待完成后返回 fileList ({context})")
         try:
-            payload = worker() or {}
+            payload = _run_with_translation_slot(task_id, worker) or {}
             if payload.get('status') == 'error':
                 return jsonify(payload), 500
             if payload.get('status') != 'success':
@@ -1086,6 +1120,7 @@ class PDFTranslator:
             print(f"🐲 pdf2zh 翻译成功, 生成文件: {f}, 大小为: {size/1024.0/1024.0:.2f} MB")
         return output_files
 
+    @with_reviewed_glossary
     def translate_pdf_next(self, input_path, config, task_id=None):
         apply_layout_policy(input_path, config)
         if config.service in pdf2zh_next_service_aliases:
@@ -1147,10 +1182,14 @@ class PDFTranslator:
         use_layout_runtime = config.service in ('openai', 'deepseek', 'openaicompatible') and os.path.isfile(layout_script) and os.path.isdir(layout_runtime) and not args.enable_winexe
         if getattr(config, 'layout_bitmap_pages', None) and not use_layout_runtime:
             raise ValueError('文档含有位图公式，需要本机公式保护内核。请使用 OpenAI 兼容、DeepSeek 或 OpenAICompatible 服务，避免生成公式错位的译文。')
+        if getattr(config, 'reviewed_glossary_path', None) and not use_layout_runtime:
+            raise ValueError('已确认术语严格校验需要本机版面内核及 OpenAI、DeepSeek 或 OpenAICompatible 服务；请切换到受支持服务或取消本次术语表。')
         if use_layout_runtime:
             cmd[0] = layout_script
             if not args.enable_venv:
                 cmd = [sys.executable, '-u', *cmd]
+
+        cmd.extend(glossary_cli_args(config, use_layout_runtime))
 
         fileName = os.path.basename(input_path).replace('.pdf', '')
         no_watermark_mono = os.path.join(output_folder, f"{fileName}.no_watermark.{config.targetLang}.mono.pdf")
@@ -1211,7 +1250,7 @@ class PDFTranslator:
                     bufsize=1,
                 )
 
-                stderr_lines = []
+                stderr_lines = deque(maxlen=STDERR_MAX_LINES)
                 if process.stderr:
                     for line in process.stderr:
                         stderr_lines.append(line)

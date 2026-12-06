@@ -6,10 +6,10 @@ $ProgressPreference='SilentlyContinue'
 $projectRoot=Split-Path $PSScriptRoot -Parent
 $appRoot=Join-Path $projectRoot 'app'
 $exe=Join-Path $appRoot 'Zotero_win-x64\zotero.exe'
+$manifest=Get-Content -LiteralPath (Join-Path $projectRoot 'manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 if(-not(Test-Path -LiteralPath $exe)) {
- if(-not $AppArchive){$AppArchive=Join-Path $projectRoot 'Zotero-10.0.6-win-x64-clean.zip'}
+ if(-not $AppArchive){$AppArchive=Join-Path $projectRoot $manifest.reader_archive.file}
  if(-not(Test-Path -LiteralPath $AppArchive)){throw 'Download the clean application archive from this repository Release, or pass -AppArchive.'}
- $manifest=Get-Content -LiteralPath (Join-Path $projectRoot 'manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
  if((Get-FileHash -LiteralPath $AppArchive -Algorithm SHA256).Hash.ToLower() -ne $manifest.reader_archive.sha256){throw 'Application archive SHA-256 mismatch.'}
  Write-Output 'Extracting the Zotero application ...'
  # -Force replaces files left behind by an interrupted earlier extraction.
@@ -21,7 +21,6 @@ $profileDir=Join-Path $runtime 'profile'
 $library=Join-Path $runtime 'library'
 $extensions=Join-Path $profileDir 'extensions'
 New-Item -ItemType Directory -Path $extensions,$library -Force | Out-Null
-$manifest=Get-Content -LiteralPath (Join-Path $projectRoot 'manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 foreach($plugin in $manifest.plugins) {
  $source=Join-Path $projectRoot ('plugins\'+$plugin.file)
  if((Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash.ToLower() -ne $plugin.sha256){throw ('Plugin SHA-256 mismatch: '+$plugin.file)}

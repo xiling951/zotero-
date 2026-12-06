@@ -3581,7 +3581,7 @@ html {
   };
 
   // package.json
-  var version2 = "4.1.7";
+  var version2 = "4.1.8";
   var config = {
     addonName: "Zotero PDF2zh",
     addonID: "pdf2zh@guaguastandup.com",
@@ -7290,6 +7290,13 @@ ${help}`
             throw new Error(operationError);
           }
           const config2 = this.getServerConfig();
+          // Reviewed terminology snapshot, before submitting a translation.
+          if (endpoint === "translate" && Zotero.Terminology) {
+            const attachment = await this.getAttachmentItem(item);
+            const terms = await Zotero.Terminology.prepareTranslation(attachment.id, config2);
+            if (terms === null) continue;
+            config2.terminology = terms;
+          }
           tasks.push({
             fileName,
             item,

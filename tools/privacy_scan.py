@@ -4,11 +4,19 @@ Optional --private-root reads a local Zotero profile/config only for in-memory
 exact-value comparisons. No private value is written into the report.
 """
 from pathlib import Path
-import argparse,io,json,re,tomllib,zipfile
+import argparse,hashlib,io,json,re,tomllib,zipfile
 
-TEXT={'.js','.ts','.tsx','.jsx','.json','.md','.py','.html','.xhtml','.xml','.txt','.toml','.ini','.yml','.yaml','.cfg','.conf','.ps1','.c','.cpp','.h','.css','.map','.rdf','.example','.lock'}
+TEXT={'.js','.ts','.tsx','.jsx','.json','.md','.py','.html','.xhtml','.xml','.txt','.toml','.ini','.yml','.yaml','.cfg','.conf','.ps1','.cmd','.bat','.c','.cpp','.cs','.csproj','.h','.css','.map','.rdf','.example','.lock'}
 ARCHIVES={'.zip','.xpi','.oxt','.jar','.ja','.dotm'}
 TOKEN=re.compile(rb'(?<![A-Za-z0-9_-])(?:sk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{25,}|github_pat_[A-Za-z0-9_]{30,}|AKIA[A-Z0-9]{16})')
+JWT=re.compile(rb'(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{12,}\.eyJ[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])')
+AUTH_QUERY=re.compile(rb'https://auth\.openai\.com/[^\s\"\'<>]*[?&](?:code|id_token_hint|access_token|refresh_token)=[A-Za-z0-9_.~-]{20,}')
+PROTECTED_NAMES={'logins.json','key4.db','cookies.sqlite','chatgpt-credentials.json','chatgpt-write-ledger.json','chatgpt-transfer.dpapi','zotero-terminology.json','zotero-terminology.json.bak','术语库备份.json','custom_translations.txt'}
+# Reviewed upstream public tokens bundled inside unmodified Zotero application binaries.
+# Matched strictly by both archive path suffix and exact SHA-256; local private values are never exempted.
+REVIEWED_UPSTREAM_JWT_SHA256={
+    ('omni.ja!resource/SingleFile/lib/single-file-extension-background.js','61636ad88dae62f2f911a10aa3623667e4dc38409baa982ab13097fb63db776c'),
+}
 # Match the publishing user's actual home name; upstream public examples such
 # as C:/Users/test are not this user's personal filesystem information.
 PRIVATE=re.compile(rb'(?i)(?:[A-Z]:[\\/]+Users[\\/]+(?:'+re.escape(Path.home().name.encode())+rb')\b|https?://ws-[a-z0-9-]+\.[a-z0-9.-]+maas\.[a-z0-9.-]+)')
@@ -49,6 +57,10 @@ def scan(root,assets,private_root=None):
     findings=[];counts={'files':0,'archive_entries':0,'private_values_compared':len(exact)}
     def inspect(name,data,depth=0):
         counts['files' if depth==0 else 'archive_entries']+=1
+        # Inspect archive entries too: encrypted credential stores must never ship,
+        # even though their contents do not match a plaintext token expression.
+        leaf=name.rsplit('!',1)[-1].replace('\\','/').rsplit('/',1)[-1].lower()
+        if leaf in PROTECTED_NAMES:findings.append({'path':name,'kind':'protected_runtime_store'})
         for secret in exact:
             if secret in data:findings.append({'path':name,'kind':'matches_local_private_value'});break
         suffix=Path(name).suffix.lower()
@@ -57,6 +69,10 @@ def scan(root,assets,private_root=None):
             # Exact local-private-value matching above is never exempted.
             hits=[m.group() for m in TOKEN.finditer(data)]
             if any(not (hit.startswith(b'sk-') and set(hit[3:])=={ord('x')}) for hit in hits):findings.append({'path':name,'kind':'credential_pattern'})
+            jwt_hits=[m.group() for m in JWT.finditer(data)]
+            norm_name=name.replace('\\','/')
+            if any(not any(norm_name.endswith(s) and hashlib.sha256(hit).hexdigest()==d for s,d in REVIEWED_UPSTREAM_JWT_SHA256) for hit in jwt_hits):findings.append({'path':name,'kind':'jwt_credential_pattern'})
+            if AUTH_QUERY.search(data):findings.append({'path':name,'kind':'oauth_authorization_url'})
             if PRIVATE.search(data):findings.append({'path':name,'kind':'personal_path_or_private_endpoint'})
         if suffix in ARCHIVES and depth<5 and zipfile.is_zipfile(io.BytesIO(data)):
             with zipfile.ZipFile(io.BytesIO(data)) as archive:

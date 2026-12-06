@@ -57,6 +57,40 @@ async function startup({ id, version, resourceURI, rootURI }, reason) {
   };
   ctx._globalThis = ctx;
 
+  Services.scriptloader.loadSubScript(rootURI + 'content/scripts/multi-note-manager.js', ctx);
+  Services.scriptloader.loadSubScript(rootURI + 'content/scripts/local-web-search.js', ctx);
+  const readSetting = (name, fallback) => {
+    try {
+      const value = Zotero.Prefs.get('extensions.zotero-ai-sidebar.' + name, true);
+      return typeof value === 'string' ? JSON.parse(value) : value || fallback;
+    } catch (_) { return fallback; }
+  };
+  ctx.localWebSearch = ctx.createLocalWebSearch({
+    fetch: ctx.fetch, AbortController: ctx.AbortController,
+    setTimeout: ctx.setTimeout, clearTimeout: ctx.clearTimeout,
+    getPresets: () => readSetting('presets', []),
+    getSelectedID: () => Zotero.Prefs.get('extensions.zotero-ai-sidebar.selectedPresetID', true),
+    getSettings: () => readSetting('toolSettings', { webSearchMode: 'disabled' }),
+  });
+  Zotero.AISidebarWebSearch = ctx.localWebSearch;
+
+  // Local modules are inert at startup: no browser, listener or network request.
+  for (const name of ['chatgpt-auth', 'chatgpt-provider', 'chatgpt-write-guard', 'chatgpt-runtime']) {
+    Services.scriptloader.loadSubScript(rootURI + 'content/scripts/' + name + '.js', ctx);
+  }
+  ctx.chatGPT = ctx.createZoteroChatGPT({ Zotero, Services, Components, ChromeUtils, IOUtils, PathUtils, ctx, rootURI });
+  Zotero.AISidebarChatGPT = ctx.chatGPT;
+
+  for (const name of ['antigravity-provider', 'antigravity-runtime']) {
+    Services.scriptloader.loadSubScript(rootURI + 'content/scripts/' + name + '.js', ctx);
+  }
+  ctx.antigravity = ctx.createZoteroAntigravity({ Zotero, Services, ctx, rootURI });
+  Zotero.AISidebarAntigravity = ctx.antigravity;
+
+  Services.scriptloader.loadSubScript(rootURI + 'content/scripts/weekly-ops-runtime.js', ctx);
+  ctx.weeklyOps = ctx.createZoteroWeeklyOps({ Zotero, Services, IOUtils, PathUtils, ctx, rootURI });
+  Zotero.AISidebarWeeklyOps = ctx.weeklyOps;
+
   Services.scriptloader.loadSubScript(
     `${rootURI}/content/scripts/zotero-ai-sidebar.js`,
     ctx,
@@ -73,6 +107,15 @@ async function onMainWindowUnload({ window }, reason) {
 }
 
 async function shutdown({ id, version, resourceURI, rootURI }, reason) {
+  Zotero.AISidebarWeeklyOps?.shutdown?.();
+  await Zotero.AISidebarChatGPT?.close();
+  await Zotero.AISidebarAntigravity?.close();
+  delete Zotero.AISidebarWeeklyOps;
+  delete Zotero.AISidebarAntigravity;
+  delete Zotero.AISidebarChatGPT;
+  delete Zotero.AISidebarWebSearch;
+  delete Zotero.AISidebarTextClient;
+  delete Zotero.AISidebarNotes;
   if (reason === APP_SHUTDOWN) {
     await Zotero.ZoteroAISidebar?.hooks.onShutdown(true);
     return;

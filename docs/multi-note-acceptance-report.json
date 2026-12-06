@@ -1,0 +1,106 @@
+{
+  "schemaVersion": 1,
+  "date": "2026-10-25",
+  "completed": true,
+  "sidebar": {
+    "id": "zotero-ai-sidebar@local",
+    "version": "0.8.18.4",
+    "sha256": "5761a968d8e7b8be126c83b6f6a18cf346c41db06d48b643267933fb13f3de50"
+  },
+  "nativeChecks": {
+    "live": {
+      "firstNewNoteBlank": true,
+      "secondNewNoteBlank": true,
+      "createFlushesPriorEdits": true,
+      "switchFlushesPriorEdits": true,
+      "allChildNotesListed": true,
+      "separateAIWriteTargets": true,
+      "targetNameDisplayed": true,
+      "originalNoteUnchanged": true,
+      "bothNotesSameParent": true,
+      "themeControlsVisible": true
+    },
+    "restart": {
+      "selectedNoteRestored": true,
+      "bothNotesSameParent": true,
+      "originalNoteUnchanged": true,
+      "noteAContentRestored": true,
+      "noteBContentRestored": true,
+      "switchAfterRestart": true
+    },
+    "regression": {
+      "closeFlushesEdits": true,
+      "reopenLastNote": true,
+      "pdfReferenceLinksRetained": true,
+      "pdfReferenceClickKeepsReader": true,
+      "routeTabRetained": true,
+      "overviewTabFlushesEdits": true,
+      "notesTabRestoresChosenNote": true,
+      "inlineMathRetained": true,
+      "originalNoteUnchanged": true,
+      "aiContentsStillSeparate": true
+    }
+  },
+  "formalPreservation": {
+    "schemaVersion": 1,
+    "checks": {
+      "sqliteQuickCheck": true,
+      "originalItemKeysPreserved": true,
+      "allOriginalNotesByteIdentical": true,
+      "originalCountsPreserved": true,
+      "allOriginalPDFsByteIdentical": true,
+      "originalModelAndTranslationSettingsPreserved": true,
+      "startupConfigurationUnchanged": true,
+      "originalChatMessagesPreserved": true,
+      "sixInstalledPackagesMatch": true,
+      "sixPluginsActive": true
+    },
+    "completed": true,
+    "counts": {
+      "items": 217,
+      "itemAttachments": 60,
+      "itemAnnotations": 133,
+      "itemNotes": 24
+    },
+    "originalNotes": 24,
+    "originalPDFs": 55,
+    "originalMessages": 188
+  },
+  "inputMethodChecks": {
+    "globalHotkeyRegistered": true,
+    "nativeDialogConfirmed": true,
+    "newWordInDictionary": true,
+    "nativePersonalJournalRecorded": true,
+    "duplicateEntryNotDuplicated": true,
+    "syntheticEntryRemoved": true
+  },
+  "hotkey": "Ctrl+Alt+Shift+W",
+  "startup": "current-user startup shortcut; existing IME startup unchanged",
+  "uiChecks": {
+    "nativeLightAndDarkReviewed": true,
+    "browserWidths": [
+      320,
+      380
+    ],
+    "noHorizontalOverflow": true,
+    "newButtonAndSelectDoNotOverlap": true
+  },
+  "automatedChecks": {
+    "javascriptScripts": 9,
+    "rootUnitTests": 11,
+    "matchingXPI": 6,
+    "bridgeReproducesBaseline": true
+  },
+  "helperArtifacts": {
+    "sourceSHA256": "aee694551b72db7a5d81c3b072eb049b7b8f74d97f583eecb0a5593755e2856c",
+    "pythonSHA256": "e7a6756b2ccbc3db1f5c1d07f2b106f630b19a3444c95a210e8232e700c9e6b7",
+    "installedEXESHA256": "972dd8456e088188f7d72180c971d7f0d9b9bdb035cb467a673a77b0e38d4363"
+  },
+  "limitations": [
+    "Input-method cache message was denied by Windows; documented global shortcut requested instead, without an acknowledgement.",
+    "Input method tests use one controlled phrase; not every third-party selection provider or private clipboard format is covered.",
+    "No new full-book OCR or PDF2zh model run in this change."
+  ],
+  "privateDataIncluded": false,
+  "githubPublished": false
+}

@@ -1,0 +1,184 @@
+{
+  "schemaVersion": 1,
+  "date": "2026-10-22",
+  "status": "core-workflows-accepted-boundary-cases-listed-in-report",
+  "personalDataIncluded": false,
+  "zotero": "10.0.6",
+  "sidebar": {
+    "version": "0.8.18.2",
+    "sha256": "c7374638b0c780b0bc3a8aab60e334c26a6b4cd7dc9b6c541405368ee2ad9864"
+  },
+  "realAccount": {
+    "fiveRounds": {
+      "service": true,
+      "authorizedPreset": true,
+      "fiveRounds": true,
+      "realMetadataTool": true,
+      "realAnnotationsTool": true
+    },
+    "formalChecks": {
+      "migratedAccount": true,
+      "migratedInference": true,
+      "defaultWriteBlocked": true,
+      "realNoteSaved": true,
+      "realNoteDeduplicated": true,
+      "existingTranslationPipeline": true,
+      "realWebSearch": true,
+      "realWebRead": true,
+      "realCancellation": true,
+      "realRefresh": true,
+      "inferenceAfterRefresh": true,
+      "syntheticCleanup": true
+    },
+    "legacyModels": [
+      {
+        "success": true,
+        "qwen": true,
+        "deepseek": false
+      },
+      {
+        "success": true,
+        "qwen": false,
+        "deepseek": true
+      }
+    ],
+    "finalPackage": {
+      "finalPackageInference": true,
+      "stopDuringRefreshWait": true,
+      "independentSelectionTranslator": true,
+      "originalFivePluginsActive": true
+    }
+  },
+  "plugins": [
+    {
+      "id": "zotero-ai-sidebar@local",
+      "active": true,
+      "version": "0.8.18.2"
+    },
+    {
+      "id": "zotero-ai-sidebar-dark-mode@local",
+      "active": true,
+      "version": "1.0.3"
+    },
+    {
+      "id": "zotero-local-ocr@local",
+      "active": true,
+      "version": "1.0.0"
+    },
+    {
+      "id": "pdf2zh@guaguastandup.com",
+      "active": true,
+      "version": "4.1.7"
+    },
+    {
+      "id": "zoteropdftranslate@euclpts.com",
+      "active": true,
+      "version": "2.4.8"
+    }
+  ],
+  "startups": {
+    "baselineRuns": 2,
+    "candidateRuns": 10,
+    "candidateOfflineRuns": 5,
+    "allCompleted": true,
+    "timingBenchmarkValid": false,
+    "tenRunsApplyToEarlierCandidate": true
+  },
+  "ocr": {
+    "checks": {
+      "loginControlsLoaded": true,
+      "lightAndDarkReadable": true,
+      "ocrCompleted": true,
+      "ocrSameParent": true,
+      "ocrReaderOpened": true,
+      "syntheticCleanup": true
+    },
+    "pdfVerification": {
+      "pagesPreserved": true,
+      "sourceIsImageOnly": true,
+      "ocrHasSelectableText": true,
+      "englishRecognized": true,
+      "chineseRecognized": true,
+      "renderPixelDifferences": 0,
+      "sameRenderDimensions": true
+    },
+    "fullOCRSelectionGPTUIFlowVerified": false
+  },
+  "settings": {
+    "checks": {
+      "loginControlsLoaded": true,
+      "savedModelRestored": true,
+      "lightAndDarkReadable": true,
+      "syntheticCleanup": true
+    },
+    "contrastRatios": [
+      21,
+      16.54009959765456
+    ]
+  },
+  "pdf2zh": {
+    "checks": {
+      "backendTaskSucceeded": true,
+      "translatedPDF": true,
+      "originalBackendConfigsRestored": true
+    },
+    "syntheticPages": 1
+  },
+  "dataPreservation": {
+    "baselineTableCounts": {
+      "items": 169,
+      "itemAttachments": 54,
+      "itemAnnotations": 95,
+      "itemNotes": 21
+    },
+    "originalLocalPDFCount": 49,
+    "originalPDFHashesUnchanged": true,
+    "originalPresetCount": 2,
+    "originalPresetsPreserved": true,
+    "translationPreferenceCount": 13,
+    "translationPreferencesPreserved": true,
+    "originalConversationCount": 10,
+    "originalMessageCount": 154,
+    "originalConversationsPreserved": true,
+    "originalMessagesPreserved": true,
+    "chatFileUnchanged": false,
+    "chatChangedByContinuedUse": true,
+    "formalStartupConfigRestored": true
+  },
+  "maintenance": {
+    "formal": {
+      "schemaVersion": 1,
+      "completed": true,
+      "removedTemporaryAddons": [
+        "chatgpt-formal-acceptance@local"
+      ],
+      "localAdapterUpdateProtected": true
+    },
+    "trialCleanupChecks": {
+      "localCredentialsRemoved": true,
+      "noRemoteRevocation": true
+    },
+    "oneTimeCipherRemoved": true
+  },
+  "automatedChecks": {
+    "javascriptScriptsPassed": 7,
+    "privacyUnittestsPassed": 3,
+    "xpiConsistencyPassed": 5,
+    "pdf2zhBackendTestsPassed": 23
+  },
+  "unverifiedBoundaries": [
+    "complete-DPI-and-zoom-matrix",
+    "browser-cancel-and-callback-conflict-GUI",
+    "real-revocation-and-reauthorization",
+    "real-multiple-accounts-workspaces",
+    "complete-OCR-mouse-selection-to-GPT-UI",
+    "long-translation-quota-exhaustion-recovery"
+  ],
+  "unsupportedOrDeferred": [
+    "hosted-MCP",
+    "ChatGPT-native-search",
+    "images-and-charts",
+    "PDF2zh-subscription-channel"
+  ],
+  "githubReleaseUpdated": false
+}

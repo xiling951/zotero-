@@ -120,39 +120,128 @@ function generatedDarkRules(rules) {
 
 const DARK_BASE_CSS = `
 :root[data-zai-sidebar-theme="dark"] {
-  --zai-bg:#1d222b; --zai-panel:#252c37; --zai-panel-strong:#2b3340;
-  --zai-border:#414b5b; --zai-border-strong:#566173;
-  --zai-text:#e5e9f0; --zai-muted:#b7c0ce; --zai-faint:#9aa8bc;
-  --zai-accent:#e6a47c; --zai-accent-strong:#ffc29c; --zai-accent-soft:#49352c;
-  --zai-blue:#8cc7f1; --zai-blue-soft:#263f55; --zai-green:#9cd7b2; --zai-red:#ffb0aa;
-  --zai-shadow:0 10px 28px rgba(0,0,0,.3);
+  --zai-bg-canvas:#181a1f; --zai-bg-surface:#1e2128; --zai-bg-hover:#272b35;
+  --zai-border-subtle:#2d323e; --zai-border-strong:#3b4252;
+  --zai-text-primary:#e6e8ee; --zai-text-secondary:#9ca3b2; --zai-text-muted:#6e7687;
+  --zai-accent:#6ca0dc; --zai-accent-hover:#85b4e8; --zai-accent-soft:#1e2b3b;
+  --zai-radius-sm:4px; --zai-radius-md:6px; --zai-radius-lg:8px;
+  --zai-bg:#181a1f; --zai-panel:#1e2128; --zai-panel-strong:#181a1f; --zai-surface:#1e2128;
+  --zai-border:#2d323e; --zai-border-strong:#3b4252;
+  --zai-text:#e6e8ee; --zai-muted:#9ca3b2; --zai-faint:#6e7687;
+  --zai-accent-strong:#85b4e8;
+  --zai-blue:#6ca0dc; --zai-blue-soft:#1e2b3b; --zai-green:#6ec496; --zai-red:#e87c78;
+  --zai-shadow:0 4px 12px rgba(0,0,0,.35);
 }
 :root[data-zai-sidebar-theme="dark"] :is(#zai-column,#zai-note-column,.zai-app,.zai-root-independent) {
-  color-scheme:dark; color:var(--zai-text); background:var(--zai-bg) !important;
-  border-color:var(--zai-border) !important; scrollbar-color:#566173 transparent;
+  color-scheme:dark; color:var(--zai-text-primary); background:var(--zai-bg-canvas) !important;
+  border-color:var(--zai-border-subtle) !important; scrollbar-color:#3b4252 transparent;
 }
+:root[data-zai-sidebar-theme="dark"].zai-docked-window.zai-docked-note-visible #zai-note-column {
+  border-left:1px solid var(--zai-border-subtle) !important;
+}
+:root[data-zai-sidebar-theme="dark"] :is(#zai-column-splitter,#zai-note-column-splitter) {
+  background:transparent !important;
+}
+`;
+
+const THEME_BASE_CSS = `
 :root[data-zai-sidebar-theme="light"] :is(#zai-column,#zai-note-column,.zai-app,.zai-root-independent) {color-scheme:light;}
-.zai-sidebar-theme-field select {width:100%; min-width:0; padding:6px 9px; border-radius:7px; font:inherit;}
+.zai-sidebar-theme-field select {width:100%; min-width:0; padding:3px 7px; border-radius:4px; font:inherit;}
 `;
 
 const DARK_FINISH_CSS = `
-${DARK_SCOPE} :is(.chat-view,.messages,.preset-switcher,.zai-note-window-head,.ctx-card) {
-  background:var(--zai-bg) !important; color:var(--zai-text) !important;
+${DARK_SCOPE} :is(.chat-view,.messages,.zai-note-root,.zai-note-window-body,.zai-note-rich-editor,.composer,.bubble-assistant) {
+  background:var(--zai-bg-canvas) !important; color:var(--zai-text-primary) !important;
 }
-${DARK_SCOPE} .composer {background:var(--zai-bg) !important;border-top-color:#665b9d !important;}
-${DARK_SCOPE} .input-row {background:var(--zai-panel) !important;}
-${DARK_SCOPE} :is(.zai-compact-menu-content,.composer-browser-menu) {background:#252c37 !important;color:var(--zai-text) !important;}
+${DARK_SCOPE} :is(.preset-switcher,.ctx-card,.zai-note-window-head,.bubble-user,.input-row,.zai-note-seg,.composer-send-mode) {
+  background:var(--zai-bg-surface) !important; color:var(--zai-text-primary) !important;
+  border-color:var(--zai-border-subtle) !important; box-shadow:none !important;
+}
+${DARK_SCOPE} .composer {border-top:1px solid var(--zai-border-subtle) !important;}
+${DARK_SCOPE} .input-row:focus-within {background:var(--zai-bg-canvas) !important;border-color:var(--zai-border-strong) !important;box-shadow:none !important;}
+${DARK_SCOPE} :is(.zai-compact-menu-content,.zai-note-menu-pop,.model-switcher-popup,.web-search-popup,.header-layout-choice-options,.composer-browser-menu) {
+  background:var(--zai-bg-surface) !important; color:var(--zai-text-primary) !important;
+  border-color:var(--zai-border-strong) !important; box-shadow:0 4px 12px rgba(0,0,0,.35) !important;
+}
+${DARK_SCOPE} .header-actions-menu .header-layout-menu > .zai-compact-menu-content {
+  background:transparent !important; border:0 !important; box-shadow:none !important;
+}
 ${DARK_SCOPE} :is(input,textarea,select) {
-  color-scheme:dark; color:var(--zai-text) !important; background-color:#252c37 !important;
-  border-color:var(--zai-border-strong) !important; caret-color:#e5e9f0;
+  color-scheme:dark; color:var(--zai-text-primary) !important; background-color:var(--zai-bg-surface) !important;
+  border-color:var(--zai-border-subtle) !important; caret-color:var(--zai-text-primary);
 }
-${DARK_SCOPE} :is(input,textarea)::placeholder {color:#a8b3c4 !important;opacity:1;}
-${DARK_SCOPE} :is(a,.markdown-body a,.bubble-content a) {color:#8cc7f1 !important;}
-${DARK_SCOPE} :is(pre,.markdown-body pre,.bubble-content pre) {background:#151a22 !important;color:#e5e9f0 !important;border-color:#414b5b !important;}
+${DARK_SCOPE} .input-row textarea {background-color:transparent !important;border-color:transparent !important;}
+${DARK_SCOPE} .composer-preset-select {background-color:transparent !important;border-color:transparent !important;color:var(--zai-text-secondary) !important;}
+${DARK_SCOPE} .composer-preset-switcher:hover .composer-preset-select,
+${DARK_SCOPE} .composer-preset-switcher:focus-within .composer-preset-select {background-color:var(--zai-bg-hover) !important;border-color:transparent !important;}
+${DARK_SCOPE} .composer-preset-switcher::before,
+${DARK_SCOPE} .model-switcher .model-switcher-trigger::after,
+${DARK_SCOPE} .header-layout-choice-trigger::after {color:var(--zai-text-muted) !important;}
+${DARK_SCOPE} .composer-preset-switcher::after {color:var(--zai-text-secondary) !important;}
+${DARK_SCOPE} .composer-preset-switcher:hover::after,
+${DARK_SCOPE} .composer-preset-switcher:focus-within::after {color:var(--zai-text-primary) !important;}
+@container composer-width (max-width: 600px) {
+  ${DARK_SCOPE} .composer-preset-select,
+  ${DARK_SCOPE} .composer-preset-switcher:hover .composer-preset-select,
+  ${DARK_SCOPE} .composer-preset-switcher:focus-within .composer-preset-select {color:transparent !important;}
+}
+${DARK_SCOPE} :is(input,textarea)::placeholder {color:var(--zai-text-muted) !important;opacity:1;}
+${DARK_SCOPE} :is(.conversation-tab,.conversation-icon,.conversation-action,.zai-note-seg button,.zai-note-icobtn,.preset-switcher button,.zai-compact-menu > summary,.model-switcher .model-switcher-trigger,.bubble-actions button,.header-actions-menu > .zai-compact-menu-content > button,.header-actions-menu .zai-icon-menu > .zai-icon-btn,.header-actions-menu .copy-debug-toggle) {
+  background:transparent !important; border-color:transparent !important; color:var(--zai-text-secondary) !important; box-shadow:none !important;
+}
+${DARK_SCOPE} :is(.header-actions-menu > .zai-compact-menu-content > button,.header-actions-menu .zai-icon-menu > .zai-icon-btn,.header-actions-menu .copy-debug-toggle) {
+  color:var(--zai-text-primary) !important;
+}
+${DARK_SCOPE} .input-row .composer-switchers .composer-material-chip,
+${DARK_SCOPE} .input-row .web-search-switcher .web-search-trigger {
+  background:transparent !important; border-color:transparent !important; color:var(--zai-text-secondary) !important; box-shadow:none !important;
+}
+${DARK_SCOPE} :is(.zai-multi-note-new,.open-note-button,.arxiv-full-translation-button,.bubble-actions .zai-write-note,.zai-sidebar-theme-field select,.composer-reasoning select) {
+  background:var(--zai-bg-canvas) !important; background-color:var(--zai-bg-canvas) !important; border-color:var(--zai-border-subtle) !important; color:var(--zai-text-primary) !important;
+}
+${DARK_SCOPE} .preset-switcher .header-layout-choice .header-layout-choice-trigger {
+  background:var(--zai-bg-canvas) !important; border:1px solid var(--zai-border-subtle) !important; color:var(--zai-text-primary) !important;
+}
+${DARK_SCOPE} :is(.conversation-tab:hover,.conversation-icon:hover,.zai-note-seg button:hover:not(.on),.zai-note-icobtn:hover,.preset-switcher button:hover,.zai-compact-menu > summary:hover,.zai-compact-menu[open] > summary,.model-switcher .model-switcher-trigger:hover,.bubble-actions button:hover,.zai-multi-note-new:hover,.arxiv-full-translation-button:hover,.zai-note-menu-item:hover,.header-actions-menu > .zai-compact-menu-content > button:hover,.header-actions-menu .zai-icon-menu > .zai-icon-btn:hover,.header-actions-menu .copy-debug-toggle:hover) {
+  background:var(--zai-bg-hover) !important; border-color:transparent !important; color:var(--zai-text-primary) !important;
+}
+${DARK_SCOPE} .input-row .composer-switchers .composer-material-chip:hover,
+${DARK_SCOPE} .input-row .web-search-switcher .web-search-trigger:hover {
+  background:var(--zai-bg-hover) !important; border-color:transparent !important; color:var(--zai-text-primary) !important;
+}
+${DARK_SCOPE} :is(.zai-note-seg button.on,.open-note-button.is-open,.zai-multi-note-target,.input-row .composer-switchers .composer-material-chip.is-active,.input-row .web-search-live .web-search-trigger,.input-row .web-search-cached .web-search-trigger,.composer-send-mode-button.is-active,.model-switcher-item-active,.header-layout-choice-option.active,.zai-toolbar-icon--active) {
+  background:var(--zai-accent-soft) !important; color:var(--zai-accent) !important; border-color:transparent !important; box-shadow:none !important;
+}
+${DARK_SCOPE} .conversation-tab.is-active {
+  background:var(--zai-accent-soft) !important; color:var(--zai-accent) !important;
+  border-color:transparent !important; border-bottom:2px solid var(--zai-accent) !important; box-shadow:none !important;
+}
+${DARK_SCOPE} .input-row .send-btn,
+${DARK_SCOPE} .zai-note-empty-cta button {background:var(--zai-accent) !important;color:#11161d !important;border:0 !important;box-shadow:none !important;}
+${DARK_SCOPE} .input-row .send-btn:hover:not(:disabled),
+${DARK_SCOPE} .zai-note-empty-cta button:hover:not(:disabled) {background:var(--zai-accent-hover) !important;color:#11161d !important;}
+${DARK_SCOPE} .input-row .send-btn:disabled {background:var(--zai-border-subtle) !important;color:var(--zai-text-muted) !important;}
+${DARK_SCOPE} .input-row .stop-btn {background:var(--zai-bg-canvas) !important;border-color:var(--zai-border-strong) !important;color:var(--zai-text-primary) !important;box-shadow:none !important;}
+${DARK_SCOPE} .input-row .stop-btn:hover {background:var(--zai-bg-hover) !important;border-color:var(--zai-red) !important;color:var(--zai-red) !important;}
+${DARK_SCOPE} :is(.bubble-usage,.arxiv-source-badge,.zai-note-window-status,.conversation-history-label,.composer-option-label) {
+  background:transparent !important; border:0 !important; color:var(--zai-text-muted) !important;
+}
+${DARK_SCOPE} .bubble-avatar {background:var(--zai-bg-surface) !important;border-color:var(--zai-border-subtle) !important;color:var(--zai-text-secondary) !important;}
+${DARK_SCOPE} .bubble-role {background:transparent !important;color:var(--zai-text-secondary) !important;}
+${DARK_SCOPE} .yolo-toggle-track {background:var(--zai-border-strong) !important;}
+${DARK_SCOPE} .yolo-toggle input:checked + .yolo-toggle-track {background:var(--zai-accent) !important;}
+${DARK_SCOPE} .yolo-toggle input:checked + .yolo-toggle-track::after {background:#11161d !important;}
+${DARK_SCOPE} .markdown-table-wrap {background:var(--zai-bg-canvas) !important;border-color:var(--zai-border-subtle) !important;}
+${DARK_SCOPE} .markdown-table th {background:var(--zai-bg-surface) !important;color:var(--zai-text-primary) !important;border-color:var(--zai-border-subtle) !important;}
+${DARK_SCOPE} .markdown-table td {background:var(--zai-bg-canvas) !important;color:var(--zai-text-primary) !important;border-color:var(--zai-border-subtle) !important;}
+${DARK_SCOPE} .markdown-table tr:nth-child(even) td {background:var(--zai-bg-surface) !important;}
+${DARK_SCOPE} :is(a,.markdown-body a,.bubble-content a,.bubble-body a) {color:var(--zai-accent) !important;}
+${DARK_SCOPE} :is(pre,.markdown-body pre,.bubble-content pre,.bubble-body pre,.zai-note-rich-editor pre) {background:#14171c !important;color:var(--zai-text-primary) !important;border-color:var(--zai-border-subtle) !important;}
+${DARK_SCOPE} :is(code,.bubble-body code,.zai-note-rich-editor code) {background:var(--zai-bg-surface) !important;color:var(--zai-text-primary) !important;}
 ${DARK_SCOPE} pre code {background:transparent !important;color:inherit !important;}
-${DARK_SCOPE} :is(blockquote,.markdown-body blockquote) {color:#d1d8e2 !important;background:rgba(140,199,241,.08) !important;border-color:#7193ba !important;}
-${DARK_SCOPE} :is(button,summary,select):focus-visible {outline:2px solid #8cc7f1 !important;outline-offset:2px;}
-${DARK_SCOPE} ::selection {background:#536d91;color:#fff;}
+${DARK_SCOPE} :is(blockquote,.markdown-body blockquote,.bubble-body blockquote) {color:var(--zai-text-secondary) !important;background:var(--zai-bg-surface) !important;border-color:var(--zai-border-strong) !important;}
+${DARK_SCOPE} :is(button,summary,select):focus-visible {outline:2px solid var(--zai-accent) !important;outline-offset:1px;}
+${DARK_SCOPE} ::selection {background:#2b4768;color:#ffffff;}
 `;
 
 function attachDarkMode(win) {
@@ -160,15 +249,21 @@ function attachDarkMode(win) {
   const doc = win.document;
   let closed = false, scheduled = false, sourceSheet = null, sourceRuleCount = 0;
   const timers = [];
+  const baseStyle = doc.createElementNS('http://www.w3.org/1999/xhtml','style');
+  baseStyle.id = 'zai-sidebar-theme-base-style';
+  baseStyle.textContent = THEME_BASE_CSS;
   const style = doc.createElementNS('http://www.w3.org/1999/xhtml','style');
   style.id = 'zai-sidebar-dark-mode-style';
   style.textContent = DARK_BASE_CSS + DARK_FINISH_CSS;
-  doc.documentElement.append(style);
+  doc.documentElement.append(baseStyle, style);
   const media = win.matchMedia('(prefers-color-scheme: dark)');
   const apply = () => {
     const choice = getSidebarTheme();
     const resolved = choice === 'system' ? media.matches ? 'dark' : 'light' : choice;
     if (doc.documentElement.getAttribute('data-zai-sidebar-theme') !== resolved) doc.documentElement.setAttribute('data-zai-sidebar-theme',resolved);
+    const shouldDisable = resolved !== 'dark';
+    style.disabled = shouldDisable;
+    if (style.sheet) style.sheet.disabled = shouldDisable;
     for (const select of doc.querySelectorAll('.zai-sidebar-theme-select')) if (select.value !== choice) select.value = choice;
     for (const item of doc.querySelectorAll('[data-zai-sidebar-theme-choice]')) {
       const selected = item.getAttribute('data-zai-sidebar-theme-choice') === choice;
@@ -254,7 +349,7 @@ function attachDarkMode(win) {
     destroy:() => {
       closed = true;observer.disconnect();media.removeEventListener('change',apply);
       for (const timer of timers) win.clearTimeout(timer);
-      style.remove();doc.documentElement.removeAttribute('data-zai-sidebar-theme');
+      baseStyle.remove();style.remove();doc.documentElement.removeAttribute('data-zai-sidebar-theme');
       doc.getElementById('zai-sidebar-theme-tools')?.remove();
       for (const field of doc.querySelectorAll('.zai-sidebar-theme-field')) field.remove();
     }

@@ -3,6 +3,7 @@
 # zotero-pdf2zh
 import json, toml
 import os
+from utils.reviewed_terminology import validate_terms
 
 from utils.config_map import (
     pdf2zh_config_map,
@@ -198,6 +199,11 @@ class Config:
         self.only_include_translated_page = stringToBoolean(request_data.get('onlyIncludeTranslatedPage', False))
 
         print("\n🔍 Config without llm_api: ", self.__dict__)
+
+        # Keep private reviewed words out of the general configuration log.
+        self.reviewed_terminology = validate_terms(request_data.get('terminology'))
+        if self.reviewed_terminology and self.engine != pdf2zh_next:
+            raise ValueError('已确认术语表需要 PDF2zh Next 引擎。')
 
         self.llm_api = {
             'apiKey': request_data.get('llm_api', {}).get('apiKey', ''),

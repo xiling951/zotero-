@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Zotero PDF2zh",
-  "version": "4.1.7",
+  "version": "4.1.8",
   "description": "PDF translation for Zotero with PDF2zh/PDF2zh_next, bilingual layouts, batch processing, and DeepSeek V4 support.",
   "homepage_url": "https://github.com/guaguastandup/zotero-pdf2zh#readme",
   "author": "guaguastandup",

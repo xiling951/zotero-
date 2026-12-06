@@ -46,3 +46,15 @@ dist/
 node_modules/
 ocr/runtime/
 *.ocr.work/
+
+# Reviewed terminology and input-method exports are personal data
+zotero-terminology.json
+zotero-terminology.json.bak
+terminology-share/
+术语库备份.json
+custom_translations.txt
+
+# Personal literature organization rules and taxonomy (use taxonomy.json.example as template)
+docs/LITERATURE-ORGANIZATION-RULES.md
+weekly_automation/taxonomy.json
+!weekly_automation/taxonomy.json.example

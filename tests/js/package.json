@@ -3,7 +3,7 @@
   "private": true,
   "description": "jsdom checks for the locally maintained Zotero plugins",
   "scripts": {
-    "test": "node dark-mode.test.js"
+    "test": "node dark-mode.test.js && node ocr.test.js && node web-search.test.js && node chatgpt-auth.test.js && node chatgpt-provider.test.js && node chatgpt-tools.test.js && node chatgpt-settings.test.js && node terminology.test.js && node multi-note.test.js && node full-translation.test.js && node composer-context.test.js && node memory-hygiene.test.js && node antigravity-provider.test.js && node resize-perf.test.js && node weekly-ops-runtime.test.js"
   },
   "devDependencies": {
     "jsdom": "24.1.3"

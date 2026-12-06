@@ -1,8 +1,8 @@
 {
   "manifest_version": 2,
   "name": "Zotero AI Sidebar",
-  "version": "0.8.18",
-  "description": "AI research sidebar for Zotero with API and local browser-backed web chat modes.",
+  "version": "0.8.18.14",
+  "description": "AI research sidebar for Zotero with API and local browser-backed web chat modes. Local compatibility: general web search and webpage reading for DeepSeek and Chat Completions.",
   "homepage_url": "https://github.com/xuhan-rgb/zotero-ai-sidebar#readme",
   "author": "qwer",
   "icons": {

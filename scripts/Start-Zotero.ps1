@@ -1,4 +1,4 @@
-param([int]$ServerPort=8890,[switch]$ReaderOnly,[int]$ServerTimeoutSec=60,[switch]$StopServerOnExit)
+param([int]$ServerPort=8890,[switch]$ReaderOnly,[int]$ServerTimeoutSec=60,[switch]$StopServerOnExit,[switch]$NoAntigravityBridge,[int]$BridgePort=8895,[switch]$PurgeCaches)
 $ErrorActionPreference='Stop'
 $projectRoot=Split-Path $PSScriptRoot -Parent
 $exe=Join-Path $projectRoot 'app\Zotero_win-x64\zotero.exe'
@@ -64,9 +64,68 @@ if(-not $ReaderOnly){
  }
 }
 
-$zotero=Start-Process -FilePath $exe -ArgumentList @('-no-remote','-profile',('"'+$profileDir+'"')) -PassThru
-if($StopServerOnExit -and $serverProcess){
- Write-Output 'Waiting for Zotero to close; the translation server stops with it.'
+$startedBridge=$false
+if(-not $NoAntigravityBridge){
+ $agyPath=$null
+ if($env:ANTIGRAVITY_CLI_PATH -and (Test-Path -LiteralPath $env:ANTIGRAVITY_CLI_PATH)){
+  $agyPath=$env:ANTIGRAVITY_CLI_PATH
+ }else{
+  $agyCmd=Get-Command agy -ErrorAction SilentlyContinue
+  if($agyCmd -and $agyCmd.Source){$agyPath=$agyCmd.Source}
+  elseif($env:LOCALAPPDATA){
+   $candidate=Join-Path $env:LOCALAPPDATA 'agy\bin\agy.exe'
+   if(Test-Path -LiteralPath $candidate){$agyPath=$candidate}
+  }
+ }
+ if($agyPath){
+  $bridgeRunning=$false
+  try{
+   $bHealth=Invoke-RestMethod ('http://127.0.0.1:'+$BridgePort+'/health') -TimeoutSec 2
+   if($bHealth -and $bHealth.service -eq 'zotero-antigravity-bridge'){$bridgeRunning=$true}
+  }catch{}
+  if($bridgeRunning){
+   Write-Output ('Reusing Antigravity bridge already running on port '+$BridgePort+'.')
+  }else{
+   try{
+    & (Join-Path $PSScriptRoot 'Start-AntigravityBridge.ps1') -Port $BridgePort
+    $startedBridge=$true
+   }catch{
+    Write-Warning ('Antigravity bridge unavailable (Zotero will still start): '+$_.Exception.Message)
+   }
+  }
+ }
+}
+
+$needPurgeCaches=[bool]$PurgeCaches
+$purgeReason=if($PurgeCaches){'-PurgeCaches switch requested'}else{$null}
+if(-not $needPurgeCaches){
+ $extDir=Join-Path $profileDir 'extensions'
+ $xpis=if(Test-Path -LiteralPath $extDir){@(Get-ChildItem -LiteralPath $extDir -Filter '*.xpi' -File -ErrorAction SilentlyContinue)}else{@()}
+ if($xpis.Count -gt 0){
+  $newestXpi=($xpis | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1)
+  $cacheFiles=@(
+   (Join-Path $profileDir 'startupCache\startupCache.8.little'),
+   (Join-Path $profileDir 'startupCache\webext.sc.lz4')
+  ) | Where-Object { Test-Path -LiteralPath $_ }
+  foreach($cf in $cacheFiles){
+   $cfItem=Get-Item -LiteralPath $cf -ErrorAction SilentlyContinue
+   if($cfItem -and $newestXpi.LastWriteTimeUtc -gt $cfItem.LastWriteTimeUtc){
+    $needPurgeCaches=$true
+    $purgeReason=($newestXpi.Name+' is newer than '+$cfItem.Name)
+    break
+   }
+  }
+ }
+}
+$zoteroArgs=@('-no-remote','-profile',('"'+$profileDir+'"'))
+if($needPurgeCaches){
+ $zoteroArgs+='-purgecaches'
+ Write-Output ('Refreshing Zotero startupCache (-purgecaches): '+$purgeReason+'.')
+}
+$zotero=Start-Process -FilePath $exe -ArgumentList $zoteroArgs -PassThru
+if($StopServerOnExit -and ($serverProcess -or $startedBridge)){
+ Write-Output 'Waiting for Zotero to close; local helper services will stop with it.'
  $zotero.WaitForExit()
- & (Join-Path $PSScriptRoot 'Stop-Translation.ps1')
+ if($serverProcess){& (Join-Path $PSScriptRoot 'Stop-Translation.ps1')}
+ if($startedBridge){& (Join-Path $PSScriptRoot 'Stop-AntigravityBridge.ps1') -Port $BridgePort}
 }

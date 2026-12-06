@@ -1,0 +1,15 @@
+{
+  "manifest_version": 2,
+  "name": "扫描 PDF 文字层（本地 OCR）",
+  "version": "1.0.1",
+  "description": "为扫描 PDF 添加可选择文字层，验证后将新附件导入同一 Zotero 条目。离线运行，保留原件。",
+  "author": "Zotero Reader Project",
+  "applications": {
+    "zotero": {
+      "id": "zotero-local-ocr@local",
+      "strict_min_version": "10.0",
+      "strict_max_version": "10.*",
+      "update_url": "https://localhost/zotero-local-ocr/updates.json"
+    }
+  }
+}

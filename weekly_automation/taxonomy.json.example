@@ -1,0 +1,126 @@
+{
+  "schemaVersion": 2,
+  "topLevelCategories": {
+    "01-学习": [
+      "01-课程示例A",
+      "02-课程示例B"
+    ],
+    "02-调研": [
+      "01-课题调研A",
+      "02-课题调研B"
+    ],
+    "03-工具": [
+      "01-EDA工具手册"
+    ]
+  },
+  "thirdLevelTypes": {
+    "01-教材": "01",
+    "02-课件": "02",
+    "03-作业": "03",
+    "04-论文": "04",
+    "05-综述": "05",
+    "06-工具书": "06",
+    "07-报告": "07"
+  },
+  "versionCodes": {
+    "01": "原书/原文",
+    "02": "译文",
+    "03": "中英对照",
+    "04": "OCR",
+    "05": "分卷"
+  },
+  "enableStatusTags": false,
+  "enableTopicTags": false,
+  "statusTags": {
+    "translated": "状态/已译",
+    "ocr": "状态/已OCR",
+    "hasNotes": "状态/有笔记",
+    "needsReview": "状态/待整理"
+  },
+  "deeptutorWorkspaces": {
+    "defaultFallback": "General workspace",
+    "knownWorkspaces": [
+      "课程示例A",
+      "课程示例B"
+    ],
+    "subjectToWorkspace": {
+      "01-课程示例A": "课程示例A",
+      "课程示例A": "课程示例A",
+      "02-课程示例B": "课程示例B",
+      "课程示例B": "课程示例B",
+      "01-课题调研A": "课程示例A",
+      "02-课题调研B": "课程示例B",
+      "01-EDA工具手册": "课程示例A",
+      "综合复习": "General workspace",
+      "综合论文阅读": "General workspace"
+    }
+  },
+  "deterministicRules": [
+    {
+      "name": "课程示例A",
+      "exactTitles": ["课程示例A", "数字电路示例"],
+      "keywords": ["课程示例a", "cmos", "反相器", "触发器", "时序逻辑"],
+      "collectionPath": ["01-学习", "01-课程示例A", "01-教材"],
+      "subject": "课程示例A",
+      "tags": ["课程示例A", "课程教材"],
+      "slug": "course-a-study-notes"
+    },
+    {
+      "name": "课程示例B",
+      "exactTitles": ["课程示例B", "器件工艺示例"],
+      "keywords": ["课程示例b", "光刻", "刻蚀", "离子注入", "外延"],
+      "collectionPath": ["01-学习", "02-课程示例B", "01-教材"],
+      "subject": "课程示例B",
+      "tags": ["课程示例B", "课程教材"],
+      "slug": "course-b-study-notes"
+    },
+    {
+      "name": "课题调研A论文",
+      "exactTitles": ["课题调研A"],
+      "keywords": [
+        "mosfet",
+        "scaling theory",
+        "in-memory computing",
+        "sram",
+        "finfet",
+        "memristive",
+        "crossbar"
+      ],
+      "collectionPath": ["02-调研", "01-课题调研A", "04-论文"],
+      "subject": "课程示例A",
+      "tags": ["课题调研A", "科研论文"],
+      "slug": "research-topic-a"
+    },
+    {
+      "name": "课题调研B论文",
+      "exactTitles": ["课题调研B"],
+      "keywords": [
+        "flexible sensor",
+        "capacitive pressure sensor",
+        "electronic skin",
+        "piezoresistive",
+        "triboelectric"
+      ],
+      "collectionPath": ["02-调研", "02-课题调研B", "04-论文"],
+      "subject": "课程示例B",
+      "tags": ["课题调研B", "科研论文"],
+      "slug": "research-topic-b"
+    },
+    {
+      "name": "EDA工具手册",
+      "exactTitles": ["EDA Manual", "SPICE Manual"],
+      "keywords": ["spice manual", "spectre", "user guide", "reference manual"],
+      "collectionPath": ["03-工具", "01-EDA工具手册", "06-工具书"],
+      "subject": "课程示例A",
+      "tags": ["EDA", "工具手册"],
+      "slug": "eda-tool-manual"
+    }
+  ],
+  "slugMap": {
+    "课程示例A": "course-a-study-notes",
+    "课程示例B": "course-b-study-notes",
+    "课题调研A": "research-topic-a",
+    "课题调研B": "research-topic-b",
+    "EDA Manual": "eda-tool-manual"
+  }
+}

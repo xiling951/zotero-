@@ -27,6 +27,12 @@ def main():
         raise ValueError('OpenAI-compatible translation account is incomplete')
     from babeldoc.translator.translator import OpenAITranslator
     original_init = OpenAITranslator.__init__
+    terminology_guard = None
+    if '--glossary-files' in remaining:
+        from pdf_reviewed_terms import ReviewedTermGuard
+        glossary_paths = remaining[remaining.index('--glossary-files') + 1].split(',')
+        terminology_guard = ReviewedTermGuard(glossary_paths)
+        terminology_guard.install(OpenAITranslator)
 
     def initialize_translator(self, *args, **kwargs):
         original_init(self, *args, **kwargs)
@@ -77,7 +83,14 @@ def main():
                     '--openai-model', details[prefix+'_model'], '--openai-base-url', base_url,
                     '--openai-api-key', api_key, *remaining]
         from babeldoc.main import cli
-        cli()
+        try:
+            cli()
+        finally:
+            if terminology_guard:
+                report_dir = Path(remaining[remaining.index('--output') + 1]) if '--output' in remaining else Path.cwd()
+                (report_dir / (source.stem + '.terminology-check.json')).write_text(json.dumps(terminology_guard.report()), encoding='utf-8')
+        if terminology_guard:
+            terminology_guard.assert_valid()
         output=Path(remaining[remaining.index('--output')+1]) if '--output' in remaining else Path.cwd()
         watermark=remaining[remaining.index('--watermark-output-mode')+1] if '--watermark-output-mode' in remaining else 'watermarked'
         language=remaining[remaining.index('--lang-out')+1] if '--lang-out' in remaining else 'zh'

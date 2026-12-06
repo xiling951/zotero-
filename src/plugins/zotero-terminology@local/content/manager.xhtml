@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml">
+<head>
+  <title>专有名词库与水杉共享</title><meta charset="utf-8" />
+  <style>
+    :root { color-scheme:light dark; font:14px/1.6 system-ui,sans-serif; }
+    * { box-sizing:border-box; } body { margin:0; padding:20px; background:Canvas; color:CanvasText; height:100vh; overflow:auto; }
+    h1 { font-size:22px; margin:0 0 8px; } h2 { font-size:17px; } p { margin:8px 0; }
+    button,input,select,textarea { font:inherit; color:CanvasText; background:Field; border:1px solid GrayText; border-radius:5px; padding:7px; max-width:100%; }
+    button { background:ButtonFace; cursor:pointer; } button:disabled { opacity:.5; cursor:default; }
+    input:not([type=checkbox]),textarea,select { width:100%; } input[type=checkbox] { margin-right:7px; }
+    textarea { min-height:140px; resize:vertical; } .actions { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:10px 0; }
+    .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(210px,1fr)); gap:10px; }
+    label { display:block; } .muted { opacity:.8; font-size:12px; } .notice { padding:12px; border:1px solid GrayText; border-radius:6px; white-space:pre-wrap; overflow-wrap:anywhere; }
+    .entry { border:1px solid GrayText; border-radius:6px; margin:10px 0; padding:10px; } summary { cursor:pointer; overflow-wrap:anywhere; }
+    .conflict { color:light-dark(#a32220,#ffaaaa); } [hidden] { display:none !important; }
+    #footer { position:sticky; bottom:-20px; background:Canvas; border-top:1px solid GrayText; padding:10px 0; margin-top:18px; }
+    .inline { display:inline-flex; gap:5px; align-items:center; } .inline input[type=number] { width:90px; }
+  </style>
+  <script src="manager.js" defer="defer"></script>
+</head>
+<body>
+  <h1>专有名词库与水杉共享</h1>
+  <p>AI 提取结果先审核再入库；仅已确认且启用的术语参与后续翻译、解释和笔记。保留原文、公式和 OCR 文字层。</p>
+  <nav class="actions"><button id="tab-extract">提取与审核</button><button id="tab-library">已确认词库</button><button id="tab-share">水杉共享与备份</button></nav>
+  <p id="status" class="notice" role="status" aria-live="polite">正在读取本机术语库…</p>
+  <section id="panel-extract">
+    <h2>1. 选择要分析的材料</h2>
+    <p id="source-label" class="muted"></p>
+    <div class="actions"><button id="selection">使用当前 PDF 选区</button><button id="read">读取附件文字</button><label class="inline">前 <input id="pages" type="number" min="0" max="3000" value="30" /> 页（0=全书）</label></div>
+    <textarea id="material" aria-label="待提取材料" placeholder="读取 PDF、使用选区，或在此粘贴材料；最多 60000 字符。" maxlength="60000"></textarea>
+    <div class="grid"><label>提取术语所属领域<input id="candidate-domain" value="半导体与集成电路" /></label></div>
+    <p class="muted">点击 AI 提取后，以上文字会发送给侧栏当前选定的模型，使用相应订阅或 API 用量。不会发送输入法历史、词频或账号配置。长材料分段处理，不代表扫描了未选取的全文。</p>
+    <div class="actions"><button id="extract">AI 提取并预览</button><button id="stop" disabled="disabled">停止提取</button><button id="manual">手动新增术语</button></div>
+    <h2>2. 编辑并确认候选术语</h2>
+    <div class="actions"><button id="select-all">选择全部可入库项</button><button id="select-none">取消选择</button><button id="commit">将勾选术语加入词库</button></div>
+    <div id="candidates">尚无候选术语。</div>
+  </section>
+  <section id="panel-library" hidden="hidden">
+    <h2>已确认术语</h2><input id="filter" placeholder="按原词、首选译名或领域筛选" aria-label="筛选术语" />
+    <p class="muted">展开术语可修改译名、别名和领域。编辑后需点该项的“保存修改”。同领域同原词不会保留两个互相冲突的首选译名。</p>
+    <div class="actions"><button id="delete">删除勾选项</button></div><div id="library"></div>
+  </section>
+  <section id="panel-share" hidden="hidden">
+    <h2>水杉输入法</h2>
+    <p>导出全拼、纯汉字专业词组、英文词条和双语释义；词条在水杉设置 → 词库中导入。同步本地释义只维护本插件管理的区块，保留原有内容；有冲突时保留水杉原设置。</p>
+    <div class="actions"><button id="export">导出水杉词库与术语备份</button><button id="sync">同步水杉本地中英释义</button><button id="open-share">打开导出目录</button></div>
+    <p class="muted">本地释义同步后，按水杉说明重启输入法使其生效；本插件不会自动中断正在输入的内容。它不是词频/个人输入历史的实时双向同步。</p>
+    <label>水杉数据目录（留空使用默认目录）<input id="shui-dir" placeholder="如自定义安装了数据目录，请在此填写完整路径" /></label>
+    <h2>从既有词库导入并审核</h2>
+    <div class="grid"><label>导入格式<select id="import-format"><option value="json">本插件 JSON 术语备份</option><option value="pinyin">水杉全拼词库（Tab 分隔）</option><option value="english">水杉英文词库（Tab 分隔）</option><option value="translations">水杉 custom_translations.txt</option></select></label><label>选择文件<input id="import-file" type="file" accept=".json,.txt" /></label></div>
+    <p class="muted">水杉普通词条不包含完整双语语义；导入后先作为候选，再补充首选译名。只有显式选择的文件会被读取。</p>
+  </section>
+  <div id="footer">
+    <div class="grid"><label><input id="enabled" type="checkbox" checked="checked" /> 后续 AI 请求使用已确认术语</label><label>启用领域（空=全部；歧义词自动跳过）<input id="active-domain" placeholder="可填 半导体与集成电路" /></label></div>
+    <div class="actions"><button id="settings">保存应用设置</button><label id="translation-choice" hidden="hidden"><input id="use-glossary" type="checkbox" checked="checked" /> 本次 PDF2zh 使用已确认术语</label><button id="continue" hidden="hidden">继续 PDF2zh 翻译</button><button id="close">关闭</button></div>
+  </div>
+</body>
+</html>

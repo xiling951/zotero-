@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml">
+<head>
+  <title>ChatGPT 订阅连接</title>
+  <meta charset="utf-8" />
+  <style>
+    :root { color-scheme: light dark; font: 14px/1.6 system-ui, sans-serif; }
+    html { height: 100%; }
+    body { box-sizing: border-box; height: 100vh; overflow-y: auto; scrollbar-gutter: stable; margin: 0; padding: 24px; background: Canvas; color: CanvasText; }
+    h1 { font-size: 21px; margin: 0 0 10px; } p { margin: 10px 0; }
+    label { display: block; margin: 18px 0 6px; font-weight: 600; }
+    select, button { font: inherit; color: CanvasText; background: ButtonFace; border: 1px solid GrayText; border-radius: 5px; padding: 8px 11px; max-width: 100%; }
+    select { width: 100%; } button { cursor: pointer; } button:disabled { opacity: .55; cursor: default; }
+    .actions { display: flex; gap: 8px; flex-wrap: wrap; margin: 12px 0; }
+    #status { white-space: pre-wrap; overflow-wrap: anywhere; min-height: 48px; padding: 12px; border: 1px solid GrayText; border-radius: 5px; }
+    .help { font-size: 12px; opacity: .85; } hr { border: 0; border-top: 1px solid GrayText; margin: 20px 0; }
+  </style>
+  <script src="chatgpt-settings.js"></script>
+</head>
+<body>
+  <h1>ChatGPT 订阅连接</h1>
+  <p>通过官方页面登录，授权本阅读器使用你的 ChatGPT 订阅。完成后回到本窗口选择模型。</p>
+  <div class="actions"><button id="login">Continue with ChatGPT</button><button id="cancel" disabled="disabled">取消登录</button></div>
+  <label for="accounts">已保存账号</label><select id="accounts"></select>
+  <div class="actions"><button id="relogin">重新登录所选账号</button><button id="logout">退出所选账号</button><button id="refresh">获取可用模型</button></div>
+  <label for="models">账号可用模型</label><select id="models"></select>
+  <div class="actions"><button id="test">测试所选模型</button><button id="save">用于当前 AI 伴读</button></div>
+  <p id="status" role="status" aria-live="polite">尚未操作。登录和模型查询只在你点击时发起。</p>
+  <hr />
+  <p class="help">Plus 用量在使用订阅的应用之间共享；具体资格与额度以官方返回为准。此入口不会导入 ChatGPT 历史聊天，也不会改变 PDF2zh 或划词翻译的账号。</p>
+  <p class="help">开启联网时，可继续使用已配置的 DeepSeek 搜索，该搜索可能使用独立 API 余额。笔记写入仍遵守原来的权限设置。</p>
+</body>
+</html>
