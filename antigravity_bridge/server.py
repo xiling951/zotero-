@@ -455,9 +455,11 @@ class ACPManager:
             self.work_dir.mkdir(parents=True, exist_ok=True)
             cmd = self._build_acp_command()
             try:
+                child_env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
                 proc = subprocess.Popen(
                     cmd,
                     cwd=str(self.work_dir),
+                    env=child_env,
                     stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,

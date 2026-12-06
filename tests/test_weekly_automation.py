@@ -59,6 +59,11 @@ MOCK_WEEKLY_ACP_SCRIPT = r'''
 import json
 import sys
 
+if hasattr(sys.stdin, "reconfigure"):
+    sys.stdin.reconfigure(encoding="utf-8")
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8")
+
 mode = sys.argv[1]
 prompt_count = 0
 

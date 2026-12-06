@@ -30,6 +30,11 @@ import json
 import os
 import sys
 
+if hasattr(sys.stdin, "reconfigure"):
+    sys.stdin.reconfigure(encoding="utf-8")
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8")
+
 log_path = sys.argv[1]
 session_counter = 0
 
